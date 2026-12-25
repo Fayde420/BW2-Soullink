@@ -1,7 +1,8 @@
 # BW2-Soullink — Live-Tracker (Trio-Soullink)
 
 Live-Anzeige eines **3-Spieler-Soullinks** in Pokémon Schwarz 2: Teams, PC-Box,
-aktueller Gegner, Encounter, Routen und Orden — direkt aus dem laufenden Spiel.
+aktueller Gegner, Encounter, Items und TMs, Routen und Orden — direkt aus dem
+laufenden Spiel.
 
 **Live:** https://fayde420.github.io/BW2-Soullink/  (Passwort erforderlich)
 
@@ -13,9 +14,18 @@ Ein Programm für alles — **kein Python nötig**:
 
 **[⬇ BW2-Tracker-Starter.exe herunterladen](https://github.com/Fayde420/BW2-Soullink/releases/latest/download/BW2-Tracker-Starter.exe)**
 
-Modus wählen, ROM wählen, **Starten** — es öffnet BizHawk mit dem Lua-Skript und
-übernimmt die Übertragung selbst. Die Einrichtung steht auf der
-[Release-Seite](https://github.com/Fayde420/BW2-Soullink/releases/latest).
+**Linux (CachyOS/Arch):** [BW2-Tracker-Linux.tar.gz](https://github.com/Fayde420/BW2-Soullink/releases/latest/download/BW2-Tracker-Linux.tar.gz)
+entpacken und darin `bash einrichten.sh` starten; alles Weitere steht in der
+beiliegenden `LIESMICH.md`.
+
+1. Beim ersten Start unter **Einstellungen** `EmuHawk.exe` und den Ordner mit
+   deinen ROMs auswählen.
+2. Unter **Spielen** Modus, **Ich bin** und ROM wählen, dann **Starten**. BizHawk
+   öffnet sich mit dem Lua-Skript, die Übertragung läuft von selbst.
+3. Werden alle drei Lämpchen grün, landen deine Daten auf der Website.
+
+Windows warnt beim ersten Start, weil das Programm nicht signiert ist: *Weitere
+Informationen → Trotzdem ausführen*.
 
 Du brauchst außerdem **BizHawk** (melonDS-Core) und dein eigenes ROM der
 **deutschen Schwarzen Edition 2**; beides ist hier nicht enthalten.
@@ -29,16 +39,37 @@ Du brauchst außerdem **BizHawk** (melonDS-Core) und dein eigenes ROM der
   alle Partner als tot; wessen Pokémon es war, zählt oben mit.
 - **Orden** und Routen werden abgehakt.
 
-Alles lässt sich von Hand korrigieren. Unbekannte Orte fragt die Website einmal ab.
+Alles lässt sich von Hand korrigieren. An welchem Ort du bist, weiß die Website aus
+dem Spiel; zählt eine Map als falsche Route, hilft der Knopf **Map-Zuordnungen**.
+
+## Starter vergleichen
+
+Die drei Starter liegen im Reiter **Pokémon** verdeckt in ihren Bällen, in derselben
+Reihenfolge wie im Spiel. Ein Klick deckt einen auf und zeigt Typen, Schwächen,
+Basiswerte, Fähigkeit und Attacken nebeneinander; die Endentwicklung hat einen eigenen
+Knopf. Aufgedeckt wird nur im eigenen Browser. Dafür muss die Logdatei des Randomizers
+neben der ROM liegen. Wesen und DVs stehen erst fest, wenn du das Pokémon hast.
+
+## Items und TMs
+
+Der Reiter **Items** zeigt je Spieler, wo welche TM und welches Item liegt, was
+davon schon eingesammelt ist, was im Beutel steckt und was am aktuellen Ort noch
+herumliegt. Ein Klick auf eine TM zeigt, wer aus Team und Box sie lernen kann.
+
+Die Fundorte liest der Tracker-Starter beim Start aus **deiner** ROM — der
+Randomizer verteilt die Items ja in jeder anders. Wer nichts verraten haben will,
+setzt den Haken bei *Fundorte verbergen*; das gilt nur im eigenen Browser. Ob ein
+Geschenk schon abgeholt ist, verrät das Spiel nicht. Welche Attacke in welcher TM
+steckt, darf der Randomizer nicht verändern, sonst stimmen die Namen nicht.
 
 **Runs:** Ein Klick in der Run-Übersicht zeigt einen Run nur an. Erst
-**▶ Aktivieren** legt fest, in welchen Run die Tracker aller Spieler schreiben.
+**Aktivieren** legt fest, in welchen Run die Tracker aller Spieler schreiben.
 
 ## Sonderbonbon-Cheat
 
 Das Lua-Skript hält immer Sonderbonbons in der Medizin-Tasche bereit, damit man
 nicht leveln muss. Sie bekommen einen eigenen Platz, andere Items bleiben
-unberührt. Ohne Cheat spielen: im Tracker-Starter unter *Erweitert …* den Haken
+unberührt. Ohne Cheat spielen: im Tracker-Starter unter *Einstellungen* den Haken
 entfernen oder in `live_team.lua` `CHEAT_RARE_CANDY` auf `false` setzen.
 
 ## Ohne den Tracker-Starter
@@ -54,6 +85,8 @@ Dafür brauchst du zusätzlich **Python 3**.
    ```
 3. Bridge starten: `start_spieler1.bat`, `start_spieler2.bat` oder
    `start_spieler3.bat` (die alten `start_linus.bat` usw. gehen weiter).
+   Für die Item-Fundorte in der `.bat` hinter dem Python-Aufruf
+   `--rom "C:\Pfad\zur\ROM.nds"` ergänzen.
 4. Website öffnen — die Daten erscheinen live.
 
 Wer welcher Spieler ist, stellst du auf der Website ein: Run-Übersicht → Ordner →

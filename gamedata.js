@@ -70,3 +70,41 @@ const GYMS = [
   { num: 9,  name: 'Liga',     leader: 'Top Vier', type: '', lvl: '58', badge: '', label: 'LIGA' },
   { num: 10, name: 'Champion', leader: '',         type: '', lvl: '59', badge: '', label: 'CHAMPION' },
 ];
+
+// Wo ist Karte Nr. n ("mapHeader")? Die Ortsnamen aus dem Spiel, der Reihe nach;
+// "Orion City*10" heisst: zehn Karten nacheinander. Bei jeder ROM gleich.
+const ZONES = `
+Schwarze Stadt*6,Orion City*10,Septerna City*11,Septerna-Tor,Stratos City*23,Stratos-Tor,MS Einall Royal,
+Stratos City*4,Medaillenamt,Stratos City*4,Rayono City*4,Weichenstation*9,Kampfmetro*2,Musiktheater*2,
+Rayono City*11,Rayono-Tor*3,Rayono City*3,Marea City*11,Panaero City*6,Nevaio City*7,Twindrake City*11,
+Twindrake-Tor*3,Twindrake City*2,Pokémon Liga*11,Turm der Einheit*3,*2,Traumbrache*2,Ewigenwald*2,
+Feld der Besinnung,Wüstenresort*2,Routentor,Alter Palast*31,PWT*3,Elektrolithhöhle*4,Wendelberg*7,
+Drachenstiege*9,Siegesstraße*15,Kammer der Prüfung,Riesengrotte*5,Freiheitsgarten*3,P2-Labor*2,Bucht von Ondula,
+Unterwasserruine*8,Himmelspfeilbrücke,Brückentor*3,Marea-Zugbrücke,Zylinderbrücke,Dorfbrücke*8,Wunderbrücke,
+Schloss von N*15,Kontaktebene,Kontaktebenenhain*9,Rayono City,Marea City,Panaero City,Nevaio City,
+Twindrake City,Schwarze Stadt,Weißer Wald,Tiefkühlcontainer,Elektrolithhöhle,Wendelberg,Drachenstiege,
+Riesengrotte,Marea-Zugbrücke,Zylinderbrücke,Wunderbrücke,Route 5,Route 6,Route 7,Route 8,Route 9,Route 11,
+Route 12,Route 13,Route 14,Route 15,Route 16,Tessera,Ondula,Route 1,Routentor,Route 2,Gavina-Tor,Route 3*3,
+Grundwassersenke*2,Route 4*3,Route 5*2,Route 6*2,Panaero-Höhle*2,Kammer der Weisung,Route 6,Route 7,
+Turm des Himmels*5,Route 7*2,Route 8,Moor von Nevaio,Brückentor,Route 9,Brückentor,Kaufhaus*2,
+Höhle der Schulung*3,Route 10*10,Route 11,Brückentor,Route 11,Route 12,Brückentor,Route 13*2,Ondula-Tor,
+Route 13,Route 14,Schwarztor,Schrein der Ernte*2,Route 15,Schwarztor,Brückentor,Porterlabor,Route 15,Route 16,
+Brückentor,Hain der Täuschung*2,Route 18*2,Avenitia*8,Gavina*9,Tessera*6,Ondula*2,Brückentor,Ondula*3,Ferrula*4,
+,Route 17,Weißer Wald*3,Eventura City*10,Route 19,Eventura-Tor,Dausing*5,Dausing-Hof*2,Route 20,Vapydro-Tor,
+Vapydro City*5,Vapydro-Tor,Vapydro City*2,Vapydro-Werke*2,Monsentiero*3,Janusberg,Bizarro-Haus,Route 21,
+Unterseetunnel,Abidaya City*6,Brückentor,Abidaya City*2,Route 22,Route 23*3,Weiße Baumhöhle,Schwarzes Hochhaus,
+Weiße Baumhöhle,Schwarzes Hochhaus,Weiße Baumhöhle,Schwarzes Hochhaus*2,Weiße Baumhöhle,Schwarzes Hochhaus,
+Weiße Baumhöhle,Stratos City,Eventura City,Einklangspassage*2,Weiße Baumhöhle,Schwarzes Hochhaus,Stratos City,
+Stratos-Kanalisation*5,Stratos City*2,Vapydro City,Alter Fluchtweg*3,Turner-Pfad*3,Wendelberg,Bizarro-Haus*5,
+Strandgrotte*2,Beschwörungshöhle,Versteckte Lichtung,Route 4*12,Janusberg*12,Marea City*8,Route 4,
+Plasma-Fregatte*13,Unterirdische Ruine,Pokéwood*3,Bizarro-Haus*4,Siegesstraße,Pokéwood,Plasma-Fregatte*9,
+Naturschutzgebiet,Rayono City,Pokéwood,Siegesstraße*10,Orion City,Septerna City,Ondula,Dausing,Twindrake City,
+Siegesstraße,Marea City,Riesengrotte,Dorfbrücke,Musiktheater,Elektrolithhöhle,Monsentiero,Unterirdische Ruine*2,
+Steingipfelkammer,Eisbergkammer,Eisenkammer,Schwurhain`.replace(/\n/g, '').split(',').flatMap(z => {
+  const [name, n] = z.split('*');
+  return Array(Number(n) || 1).fill(name);
+});
+// Orte, die in der Routen-Liste anders heissen
+const ROUTE_OF_PLACE = {
+  'Vapydro City': 'Vapydro-City', 'Stratos City': 'Stratos City (Park)', 'Versteckte Lichtung': 'Route 5 (Static)',
+};

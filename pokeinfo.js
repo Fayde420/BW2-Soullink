@@ -18,6 +18,7 @@ const STATS = [
   ['KP', '#ef5350'], ['Angriff', '#ff7043'], ['Verteidigung', '#ffd54f'],
   ['Sp. Angriff', '#42a5f5'], ['Sp. Vert.', '#66bb6a'], ['Initiative', '#ab47bc'],
 ];
+const STAT_SHORT = ['KP', 'Ang', 'Vert', 'SpA', 'SpV', 'Init'];
 
 // ══ NACHSCHLAGEN ══
 function pokeName(id)    { return POKEDATA.names[id] || '#' + id; }
@@ -25,8 +26,13 @@ function moveName(id)    { return (POKEDATA.moves[id] || ['#' + id])[0]; }
 function abilityName(id) { return POKEDATA.abilities[id] || '#' + id; }
 function itemName(id)    { return id > 0 ? POKEDATA.items[id] || '#' + id : '–'; }
 function monTypes(id)    { return ((POKEDATA.mon[id] || [])[0] || []).map(i => POKEDATA.types[i]); }
+// Nummer der Form in POKEDATA.mon und bei den Bildern: Rotom + Form 2 -> Wasch-Rotom.
+// Das Spiel zaehlt die Formen einer Art durch, 0 ist die normale.
+function formOf(m)       { return ((POKEDATA.forms[m.species] || [])[m.form - 1] || [m.species])[0]; }
 function spriteUrl(id)   { return `https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/${Number(id) || 0}.png`; }
-function wikiUrl(name)   { return 'https://www.pokewiki.de/' + encodeURIComponent(name); }
+// Diese drei heissen im Wiki wie in den neueren Spielen
+const WIKI_NAME = { 'Fährte': 'Erfassen', Wertehalter: 'Klebekörper', Wetterfest: 'Partikelschutz' };
+function wikiUrl(name)   { return 'https://www.pokewiki.de/' + encodeURIComponent(WIKI_NAME[name] || name); }
 
 let _familyOf = null;
 function evoFamily(id) {
@@ -46,23 +52,39 @@ function germanNameToId() {
   return _nameToId;
 }
 
+// Faehigkeiten, die einen Typ abfangen oder abschwaechen (Stand Gen 5). Der
+// Randomizer mischt sie, und dann trifft "Boden 2x" ein Pokemon mit Schwebe nie.
+const ABILITY_VS_TYPE = {
+  26: { ground: 0 }, 10: { electric: 0 }, 31: { electric: 0 }, 78: { electric: 0 }, 11: { water: 0 }, 87: { water: 0 },
+  114: { water: 0 }, 18: { fire: 0 }, 157: { grass: 0 }, 47: { fire: 0.5, ice: 0.5 }, 85: { fire: 0.5 },
+};
+const WONDER_GUARD = 25;
+
 // Wie stark trifft jeder Angriffstyp dieses Pokemon? { 4: [...], 2: [...], ... }
-function effectiveness(defTypes) {
+function effectiveness(defTypes, ability) {
   const out = { 4: [], 2: [], 0.5: [], 0.25: [], 0: [] };
   POKEDATA.types.forEach((atk, a) => {
-    const mult = defTypes.reduce((m, t) => m * POKEDATA.chart[a][POKEDATA.types.indexOf(t)] / 100, 1);
+    let mult = defTypes.reduce((m, t) => m * POKEDATA.chart[a][POKEDATA.types.indexOf(t)] / 100, 1);
+    mult *= (ABILITY_VS_TYPE[ability] || {})[atk] ?? 1;
+    if (ability === WONDER_GUARD && mult < 2) mult = 0;
+    if (mult > 0 && mult < 0.25) mult = 0.25;
     if (out[mult]) out[mult].push(atk);
   });
   return out;
 }
+function abilityMatters(ability) { return ability in ABILITY_VS_TYPE || ability === WONDER_GUARD; }
 
+// Dunkle Schrift auf hellen Typfarben (Elektro, Eis ...), sonst weisse
+const TYPE_TEXT = Object.fromEntries(Object.entries(TYPE_COLORS).map(([t, hex]) => {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  return [t, r * 0.299 + g * 0.587 + b * 0.114 > 140 ? '#10131d' : '#fff'];
+}));
 function typeBadges(types, small) {
-  return types.map(t => `<span class="type-badge" style="background:${TYPE_COLORS[t]};color:#fff;${small ? 'font-size:9px;padding:1px 6px;' : ''}">${TYPE_DE[t]}</span>`).join('');
+  return types.map(t => `<span class="type-badge ${small ? 'small' : ''}" style="background:${TYPE_COLORS[t]};color:${TYPE_TEXT[t]};">${TYPE_DE[t]}</span>`).join('');
 }
 
-function wikiLink(name, style) {
-  return `<a href="${wikiUrl(name)}" target="_blank" rel="noopener" style="color:var(--accent);text-decoration:none;border-bottom:1px dashed var(--accent);${style || ''}">${esc(name)}</a>`;
-}
+function wikiLink(name) { return `<a href="${wikiUrl(name)}" target="_blank" rel="noopener" title="Im PokéWiki öffnen">${esc(name)}</a>`; }
+function wikiBox(name, extra = '') { return `<a class="wiki-box" href="${wikiUrl(name)}" target="_blank" rel="noopener" title="Im PokéWiki öffnen">${esc(name)}${extra}</a>`; }
 
 // ══ SUCHLISTE ══
 // Eine gemeinsame Auswahlliste fuer alle Pokemon-Felder. `pick(id)` wird beim
@@ -113,24 +135,16 @@ function matchPokemon(text) {
 let piMode = 'search';            // 'search' oder der Slot des Spielers, dessen Gegner gezeigt wird
 let _piMoves = [];
 let _piShown = null;              // Schluessel des angezeigten Gegners
-const _piEnemy = {};              // slot -> { team, idx, active, revealed }
+const _piEnemy = {};              // slot -> { pids, seen, field, shown }, siehe trackEnemy
 
-function showStats(stats, el, bstEl) {
-  el.innerHTML = stats.map((v, i) => `
-    <div style="display:flex;flex-direction:column;gap:2px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <span style="font-size:10px;color:var(--muted);font-weight:600;">${STATS[i][0]}</span>
-        <span style="font-family:'Press Start 2P',monospace;font-size:9px;color:var(--text);">${v}</span>
-      </div>
-      <div style="background:rgba(0,0,0,0.35);border-radius:3px;height:6px;overflow:hidden;">
-        <div style="width:${Math.min(100, Math.round(v / 255 * 100))}%;height:100%;background:${STATS[i][1]};border-radius:3px;"></div>
-      </div>
-    </div>`).join('');
-  bstEl.textContent = stats.reduce((a, b) => a + b, 0);
+function statRows(stats) {
+  return stats.map((v, i) => `
+    <div class="stat"><span class="muted">${STATS[i][0]}</span><i style="--w:${Math.min(100, Math.round(v / 180 * 100))}%;--c:${STATS[i][1]};"></i><b>${v}</b></div>`).join('');
 }
 
-// Zeigt eine Art. formId: Nummer der Form, sonst die Standardform.
-function selectPokeInfo(id, formId) {
+// Zeigt eine Art. formId: Nummer der Form, sonst die Standardform. ability: nur
+// beim Gegner bekannt, zaehlt dann bei den Schwaechen mit.
+function selectPokeInfo(id, formId, ability) {
   const mon = POKEDATA.mon[formId] || POKEDATA.mon[id];
   if (!mon) return;
   const $ = x => document.getElementById(x);
@@ -147,27 +161,26 @@ function selectPokeInfo(id, formId) {
   $('pokeinfo-forms-wrap').style.display = forms.length ? 'block' : 'none';
   $('pokeinfo-forms').innerHTML = !forms.length ? '' : [[id, 'Standardform'], ...forms]
     .map(([f, label]) => `<option value="${f}" ${f === (formId || id) ? 'selected' : ''}>${esc(label)}</option>`).join('');
-  $('pokeinfo-forms').onchange = e => selectPokeInfo(id, Number(e.target.value));
+  $('pokeinfo-forms').onchange = e => selectPokeInfo(id, Number(e.target.value), ability);
 
   const types = monTypes(formId || id);
   $('pokeinfo-types').innerHTML = typeBadges(types);
-  const eff = effectiveness(types);
+  const eff = effectiveness(types, ability);
+  $('eff-note').textContent = abilityMatters(ability) ? `mit ${abilityName(ability)}` : '';
   for (const [box, mult] of [['eff-4x', 4], ['eff-2x', 2], ['eff-half', 0.5], ['eff-quarter', 0.25], ['eff-immune', 0]]) {
-    $(box).innerHTML = eff[mult].length ? `<div class="eff-types">${typeBadges(eff[mult])}</div>`
-      : '<span style="color:var(--muted);font-size:12px;">–</span>';
+    $(box).innerHTML = eff[mult].length ? `<div class="types">${typeBadges(eff[mult])}</div>` : '';
   }
 
-  showStats(mon[1], $('pokeinfo-stats'), $('bst-value'));
+  $('pokeinfo-stats').innerHTML = statRows(mon[1]);
+  $('bst-value').textContent = mon[1].reduce((a, b) => a + b, 0);
   const rate = POKEDATA.catch[id];
   $('catchrate-value').textContent = rate;
-  $('catchrate-chance').textContent = `(${catchChance(rate).toFixed(1)}%)`;
+  $('catchrate-chance').textContent = percent(catchChance(rate));
+  $('catchrate-chance').title = CATCH_FULL;
 
   const [a1, a2, hidden] = mon[2];
-  $('pokeinfo-abilities').innerHTML = [a1, a2 !== a1 && a2, hidden].map((a, i) => !a ? '' : `
-    <div style="display:flex;align-items:center;gap:10px;">
-      ${wikiLink(abilityName(a), 'font-size:14px;font-weight:700;')}
-      ${i === 2 ? '<span title="Versteckte Fähigkeit" style="font-size:10px;background:rgba(121,134,203,0.2);border:1px solid var(--muted);color:var(--muted);padding:2px 7px;border-radius:3px;font-weight:700;letter-spacing:1px;">VF</span>' : ''}
-    </div>`).join('');
+  $('pokeinfo-abilities').innerHTML = [a1, a2 !== a1 && a2, hidden]
+    .map((a, i) => a ? wikiBox(abilityName(a), i === 2 ? ' <span class="muted" style="font-weight:400;">· versteckt</span>' : '') : '').join('');
 
   _piMoves = [];
   for (let i = 0; i < mon[3].length; i += 2) {
@@ -175,12 +188,15 @@ function selectPokeInfo(id, formId) {
     _piMoves.push({ level: mon[3][i], name: mName, type: POKEDATA.types[mType] });
   }
   updateMoves();
+  $('pokeinfo-tms').innerHTML = machinesOf(formId || id).map(machineChip).join('');
   $('pokeinfo-output').style.display = 'block';
 }
 
-// Fangchance in Gen 5: volle KP, Pokeball, kein Status, normales Gras.
-function catchChance(rate) {
-  const x = rate / 3;
+// Fangchance in Gen 5: Pokeball, kein Status, normales Gras. hp: Anteil der KP.
+const CATCH_FULL = 'Mit einem normalen Pokéball bei vollen KP, ohne Statusproblem';
+function percent(v) { return `${v.toFixed(1).replace('.', ',')} %`; }
+function catchChance(rate, hp = 1) {
+  const x = rate * (3 - 2 * hp) / 3;
   if (x >= 255) return 100;
   const y = Math.floor(65536 / Math.sqrt(Math.sqrt(255 / x)));
   return Math.min(100, Math.pow(y / 65536, 3) * 100);
@@ -199,37 +215,32 @@ function updateMoves() {
   if (!_piMoves.length) return;
   const available = _piMoves.filter(m => m.level <= level);
   if (!available.length) {
-    el.innerHTML = '<div style="color:var(--muted);font-size:13px;">Keine Attacken bei diesem Level.</div>';
+    el.innerHTML = '<div class="empty">Keine Attacken bei diesem Level.</div>';
     return;
   }
   const { heldSet, uncertainLevels } = simulateMoveset(available, level);
   const hint = uncertainLevels.size ? `
-    <div style="display:flex;gap:8px;align-items:flex-start;background:rgba(255,213,79,0.08);border:1px solid rgba(255,213,79,0.45);border-radius:6px;padding:8px 10px;margin-bottom:8px;font-size:12px;">
-      <span>⚠️</span>
-      <span>Auf ${[...uncertainLevels].sort((a, b) => a - b).map(l => 'Lv. ' + l).join(' und ')}
+    <div class="hint">Auf ${[...uncertainLevels].sort((a, b) => a - b).map(l => 'Lv. ' + l).join(' und ')}
       liegen mehr Attacken, als in die vier Plätze passen. Welche davon das Pokémon behält, hängt von der
-      Lernreihenfolge ab und lässt sich hier nicht sicher sagen — sie sind unten gelb markiert.
-      <strong>Die tatsächlichen Attacken stehen im Gegner-Tab</strong>, sobald das Pokémon im Spiel sichtbar ist.</span>
-    </div>` : '';
+      Lernreihenfolge ab und lässt sich hier nicht sicher sagen — sie sind unten gelb umrandet.
+      <b>Die tatsächlichen Attacken stehen im Gegner-Tab</b>, sobald das Pokémon im Spiel sichtbar ist.</div>` : '';
   // neueste oben; drei Zustaende: sicher dabei, unsicher, sicher verdraengt
   el.innerHTML = hint + [...available].reverse().map(m => {
     const unsure = uncertainLevels.has(m.level), held = heldSet.has(m.name), gone = !unsure && !held;
     return `
-    <div title="${unsure ? 'Reihenfolge auf diesem Level nicht gesichert' : held ? 'Hat das Pokémon auf diesem Level' : 'Bereits verdrängt'}"
-      style="display:flex;align-items:center;gap:10px;padding:6px 10px;background:var(--surface2);border-radius:6px;${unsure ? 'border:1px dashed rgba(255,213,79,0.7);' : ''}${gone ? 'opacity:0.7;' : ''}">
-      <span style="font-family:'Press Start 2P',monospace;font-size:9px;color:${unsure ? 'var(--gold)' : held ? 'var(--muted)' : 'var(--dead)'};min-width:36px;">Lv.${m.level}</span>
-      <span style="font-weight:700;font-size:14px;color:${gone ? 'var(--dead)' : 'var(--text)'};">${esc(m.name)}</span>
-      <span class="type-badge" style="background:${TYPE_COLORS[m.type]};color:#fff;font-size:11px;${gone ? 'filter:grayscale(0.5);' : ''}">${TYPE_DE[m.type]}</span>
-      ${unsure ? '<span style="margin-left:auto;font-size:11px;color:var(--gold);">?</span>' : ''}
+    <div class="move ${unsure ? 'unsure' : ''} ${gone ? 'gone' : ''}"
+      title="${unsure ? 'Reihenfolge auf diesem Level nicht gesichert' : held ? 'Hat das Pokémon auf diesem Level' : 'Bereits verdrängt'}">
+      <span>Lv. ${m.level}</span><b>${esc(m.name)}</b><span class="types">${typeBadges([m.type])}</span>
     </div>`;
   }).join('');
 }
 
 // Umschalter "Suche / Gegner je Spieler"
 function renderPiTabs() {
-  document.getElementById('pi-subtabs').innerHTML = [{ slot: 'search', label: '🔍 Suche' },
-    ...getPlayers().map(p => ({ slot: p.slot, label: '⚔ ' + (SITE.players.length > 1 ? p.label : 'Gegner') }))]
-    .map(t => `<button class="pi-subtab ${t.slot === piMode ? 'active' : ''}" onclick="showPiMode('${t.slot}')">${esc(t.label)}</button>`).join('');
+  const tab = (slot, sym, label, color, pre = '') => `<button class="pi-subtab ${slot === piMode ? 'active' : ''}" onclick="showPiMode('${slot}')"
+    ${color ? `style="--c:${color};"` : ''}>${icon(sym)}<span>${pre}${esc(label)}</span></button>`;
+  document.getElementById('pi-subtabs').innerHTML = tab('search', 'search', 'Suche')
+    + getPlayers().map(p => tab(p.slot, 'fight', SITE.players.length > 1 ? p.label : 'Gegner', p.color, SITE.players.length > 1 ? '<span class="wide">Gegner von </span>' : '')).join('');
 }
 
 function showPiMode(mode) {
@@ -239,9 +250,11 @@ function showPiMode(mode) {
   const search = mode === 'search';
   show('pi-search-wrap', search);
   show('pi-learnset-box', search);
+  show('pi-tm-box', search);
   show('pi-actual-moves-box', !search);
   document.getElementById('pi-enemy-slots').style.display = 'none';
   document.getElementById('pi-enemy-empty').style.display = 'none';
+  document.getElementById('pi-enemy-state').style.display = 'none';
   renderPiTabs();
   if (!search) return refreshPiEnemy();
   const id = matchPokemon(document.getElementById('pokeinfo-search').value);
@@ -249,73 +262,197 @@ function showPiMode(mode) {
   else { show('pokeinfo-output', false); show('pokeinfo-sprite', false); }
 }
 
-function setPiEnemyIdx(slot, idx) {
+function setPiEnemy(slot, pid) {
   const st = _piEnemy[slot];
   if (!st) return;
-  st.revealed.add(idx);           // Klick deckt diesen Slot auf
-  st.idx = idx;
+  st.seen.add(pid);               // Klick deckt es auf
+  st.shown = pid;
   refreshPiEnemy();
 }
 
-// Gegner-Ansicht. Folgt dem Pokemon, das gerade vorne steht; ein Klick auf
-// einen anderen Slot gilt bis zum naechsten Wechsel. Noch nicht gesehene
-// Pokemon eines Trainers bleiben verdeckt (kein Spoiler).
+// Merkt sich je Kampf, wer schon zu sehen war und wen die Ansicht zeigt. Alles
+// haengt an der PID: Reihenfolge und Laenge der Liste duerfen sich aendern.
+function trackEnemy(slot, team, field) {
+  let st = _piEnemy[slot];
+  if (!st || !team.some(m => st.pids.has(m.pid))) st = _piEnemy[slot] = { pids: new Set(), seen: new Set(), field: [], shown: null };
+  team.forEach(m => st.pids.add(m.pid));
+  field.forEach(pid => st.seen.add(pid));
+  // Wer neu aufs Feld kommt, wird gezeigt. Sonst bleibt die Auswahl, wie sie ist.
+  const fresh = field.filter(pid => !st.field.includes(pid));
+  if (fresh.length) st.shown = fresh[0];
+  if (!team.some(m => m.pid === st.shown)) st.shown = team[0].pid;
+  st.seen.add(st.shown);
+  st.field = field;
+  return st;
+}
+
+// Gegner-Ansicht. Folgt dem Pokemon, das gerade kaempft; ein Klick auf ein anderes
+// gilt bis zum naechsten Wechsel. Noch nicht gesehene Pokemon eines Trainers
+// bleiben verdeckt (kein Spoiler).
 function refreshPiEnemy() {
   if (piMode === 'search') return;
   const $ = x => document.getElementById(x);
   const player = getPlayers().find(p => p.slot === piMode);
   const at = liveOf(piMode);
-  const team = !at ? [] : at.enemyTeam.length ? at.enemyTeam : at.enemy ? [at.enemy] : [];
-
-  const key = team.map(m => m.pid).join(',');
-  let st = _piEnemy[piMode];
-  if (!st || st.team !== key) st = _piEnemy[piMode] = { team: key, idx: 0, active: -1, revealed: new Set([0]) };
-  const active = at && at.enemy ? team.findIndex(m => m.pid === at.enemy.pid) : -1;
-  if (active >= 0 && active !== st.active) { st.active = st.idx = active; st.revealed.add(active); }
+  const team = !at || isOffline(at) ? [] : at.enemyTeam.length ? at.enemyTeam : at.enemy ? [at.enemy] : [];
+  const st = team.length ? trackEnemy(piMode, team, at.enemyField) : null;
 
   $('pi-enemy-slots').style.display = team.length > 1 ? 'flex' : 'none';
-  $('pi-enemy-slots').innerHTML = team.length < 2 ? '' : team.map((m, i) => {
-    const on = i === st.idx, seen = st.revealed.has(i);
-    return `<button onclick="setPiEnemyIdx('${piMode}',${i})" title="${seen ? esc(pokeName(m.species)) + ` (Lv${m.level ?? '?'})` : 'Noch nicht gesehen — klicken zum Aufdecken'}"
-      style="background:${on ? player.color : 'var(--surface)'};border:1px solid ${on ? player.color : 'var(--border)'};color:${on ? 'var(--bg)' : 'var(--text)'};padding:4px 8px;border-radius:4px;cursor:pointer;opacity:${seen ? 1 : 0.75};font-size:11px;font-weight:${on ? 700 : 500};display:flex;align-items:center;gap:4px;">
-      ${seen ? `<img src="${spriteUrl(m.species)}" alt="" style="width:20px;height:20px;image-rendering:pixelated;">`
-             : '<span style="display:inline-flex;width:20px;height:20px;align-items:center;justify-content:center;background:var(--surface2);border:1px solid var(--border);border-radius:3px;font-weight:700;font-size:13px;color:var(--muted);">?</span>'}${i + 1}
+  rebuild($('pi-enemy-slots'), team.length < 2 ? '' : team.map(m => {
+    const seen = st.seen.has(m.pid), ko = seen && hpInfo(m).ko, out = st.field.includes(m.pid);
+    return `<button class="enemy-slot ${m.pid === st.shown ? 'on' : ''} ${ko ? 'dead' : ''}" onclick="setPiEnemy('${piMode}',${m.pid})" style="--c:${player.color};"
+      title="${!seen ? 'Noch nicht gesehen — klicken zum Aufdecken' : esc(pokeName(m.species)) + (ko ? ' · besiegt' : out ? ' · kämpft gerade' : '')}">
+      ${seen ? `<img class="sprite xs" src="${spriteUrl(formOf(m))}" alt=""> Lv. ${m.level ?? '?'}${out ? '<i class="out"></i>' : ''}` : '<q>?</q> verdeckt'}
     </button>`;
-  }).join('');
+  }).join(''));
 
-  const en = team[st.idx];
-  $('pi-enemy-empty').style.display = en ? 'none' : 'block';
+  $('pi-enemy-empty').style.display = team.length ? 'none' : 'block';
   $('pi-enemy-player-label').textContent = SITE.players.length > 1 ? 'bei ' + player.label : '';
-  if (!en) {
+  $('pi-enemy-state').style.display = team.length ? '' : 'none';
+  if (!team.length) {
     $('pokeinfo-output').style.display = 'none';
     $('pokeinfo-sprite').style.display = 'none';
     _piShown = null;
     return;
   }
-  const shown = [piMode, st.idx, en.species, en.ability, ...(en.moves || [])].join('|');
-  if (_piShown === shown) return;           // gleicher Gegner: nichts neu bauen
-  _piShown = shown;
-  selectPokeInfo(en.species);
-  $('pi-actual-moves-box').style.display = '';
-
-  const box = name => `<a href="${wikiUrl(name)}" target="_blank" rel="noopener" class="wiki-box">${esc(name)} <span style="font-size:10px;color:var(--muted);">↗</span></a>`;
-  if (en.ability) $('pokeinfo-abilities').innerHTML = box(abilityName(en.ability));   // nur die, die es wirklich hat
-  const moves = (en.moves || []).filter(m => m > 0);
-  $('pi-actual-moves-list').innerHTML = moves.length ? moves.map(m => box(moveName(m))).join('')
-    : '<div style="color:var(--muted);font-size:13px;">Keine Attacken bekannt.</div>';
+  const en = team.find(m => m.pid === st.shown), hp = hpInfo(en);
+  const shown = [piMode, en.pid, en.species, en.form, en.ability, en.item, ...(en.moves || [])].join('|');
+  if (_piShown !== shown) {                 // sonst: gleicher Gegner, nur KP und Level nachfuehren
+    _piShown = shown;
+    selectPokeInfo(en.species, formOf(en), en.ability);
+    $('pi-actual-moves-box').style.display = '';
+    // nur Faehigkeit und Item, die es wirklich hat
+    if (en.ability) $('pokeinfo-abilities').innerHTML = wikiBox(abilityName(en.ability));
+    if (en.item) $('pokeinfo-abilities').innerHTML += wikiBox(itemName(en.item), ' <span class="muted" style="font-weight:400;">· getragenes Item</span>');
+    const moves = (en.moves || []).filter(m => m > 0);
+    $('pi-actual-moves-list').innerHTML = moves.length ? moves.map(m => wikiBox(moveName(m))).join('')
+      : '<div class="muted">Keine Attacken bekannt.</div>';
+  }
+  rebuild($('pi-enemy-state'), `<span class="lv">Lv. ${en.level ?? '?'}</span>${hpBar(en)}`);
+  const wild = at.battleType === 'wild' && hp.has && !hp.ko;
+  $('catchrate-chance').textContent = percent(catchChance(POKEDATA.catch[en.species], wild ? hp.ratio : 1));
+  $('catchrate-chance').title = wild ? 'Mit einem normalen Pokéball bei den aktuellen KP, ohne Statusproblem' : CATCH_FULL;
 }
 
-function renderStarters() {
-  // Nach der Wahl (erster Link bzw. Starter eingetragen) hat der Kasten ausgedient.
-  const sets = startersChosen() ? [] : getPlayers().map(p => ({
-    label: SITE.players.length > 1 ? p.label : '',
-    names: Object.values(data[SITE.key === 'solo' ? 'starters' : 'starters_' + p.slot] || {}),
-  }));
-  renderStarterBox('pi-starters-box', sets, germanNameToId(), spriteUrl, 'selectStarter');
+// ══ STARTER ZUR WAHL ══
+// Die drei Namen stammen aus der Randomizer-Logdatei; das Starter-Programm laedt sie
+// hoch. Wer sie vorher sieht, dem ist die Ueberraschung genommen — darum liegt jeder in
+// einem geschlossenen Ball, und erst der Klick zeigt etwas. Das gilt nur in diesem
+// Browser und nur fuer diesen Run.
+const STARTER_LEVEL = 5;
+const BALL_PLACES = ['links', 'Mitte', 'rechts'];
+const BALL = '<svg class="ball" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" fill="#e8eaf6"/><path d="M3 24a21 21 0 0 1 42 0z" fill="#ef5350"/><path d="M3 24h42" stroke="#0a0c13" stroke-width="4"/><circle cx="24" cy="24" r="21" fill="none" stroke="#0a0c13" stroke-width="3"/><circle cx="24" cy="24" r="6.5" fill="#e8eaf6" stroke="#0a0c13" stroke-width="4"/></svg>';
+
+let _balls = null;                // { run, open: { "slot/0/Name": 1 offen, 2 auch die Endentwicklung } }
+function openBalls() {
+  if (!_balls || _balls.run !== currentRunId) {
+    try { _balls = JSON.parse(localStorage.getItem(SITE.storage + '_starters')); } catch (e) { _balls = null; }
+    if (!_balls || _balls.run !== currentRunId || !_balls.open) _balls = { run: currentRunId, open: {} };
+  }
+  return _balls.open;
+}
+function startersOf(slot) {
+  return Object.values(data[SITE.key === 'solo' ? 'starters' : 'starters_' + slot] || {})
+    .map((name, i) => ({ i, name, id: germanNameToId()[name], key: `${slot}/${i}/${name}` }));
+}
+// level: 0 verdecken, 1 aufdecken, 2 auch die Endentwicklung zeigen. Ohne i: alle dieses Spielers.
+function openStarter(slot, level, i) {
+  const open = openBalls();
+  startersOf(slot).filter(s => i === undefined || s.i === i).forEach(s => {
+    if (!level) delete open[s.key]; else open[s.key] = Math.max(level, open[s.key] || 0);
+  });
+  localStorage.setItem(SITE.storage + '_starters', JSON.stringify(_balls));
+  renderStarters();
 }
 function selectStarter(id) {
   if (piMode !== 'search') showPiMode('search');
   selectPokeInfo(id);
+  document.getElementById('pokeinfo-output').scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+}
+
+// Letzte Stufen einer Art; mehrere z.B. bei Evoli
+function finalStages(id) {
+  const next = Object.keys(POKEDATA.evo).filter(k => POKEDATA.evo[k] === id);
+  return next.length ? next.flatMap(k => finalStages(Number(k))) : [id];
+}
+const sum = list => list.reduce((a, b) => a + b, 0);
+
+function finalStageBlock(id) {
+  const last = finalStages(id);
+  if (last[0] === id) return '<span class="muted">entwickelt sich nicht weiter</span>';
+  const many = last.length > 2;                    // Evoli: nur eine Zeile je Pokemon
+  return last.map(f => `
+    <div class="final ${many ? 'many' : ''}">
+      <button class="starter-name" onclick="selectStarter(${f})" title="Details anzeigen"><img class="sprite ${many ? 'xs' : 's'}" src="${spriteUrl(f)}" alt=""><b>${esc(pokeName(f))}</b></button>
+      <div class="types">${typeBadges(monTypes(f), true)}</div>
+      ${many ? '' : `<dl>${POKEDATA.mon[f][1].map((v, k) => `<div title="${STATS[k][0]}"><dt>${STAT_SHORT[k]}</dt><dd>${v}</dd></div>`).join('')}</dl>`}
+      <span class="muted" title="Summe der Basiswerte">${many ? '' : 'Summe '}<b>${sum(POKEDATA.mon[f][1])}</b></span>
+    </div>`).join('');
+}
+
+// Ein Spieler: je Starter eine Spalte, in jeder Zeile steht dasselbe nebeneinander.
+function starterCompare(slot) {
+  const open = openBalls();
+  const list = startersOf(slot).map(s => {
+    const mon = open[s.key] && POKEDATA.mon[s.id];
+    if (!mon) return s;
+    const abilities = [...new Set(mon[2].slice(0, 2).filter(Boolean))];       // die versteckte hat ein Starter nie
+    const moves = [];
+    for (let k = 0; k < mon[3].length; k += 2) moves.push({ level: mon[3][k], name: mon[3][k + 1] });
+    return { ...s, stats: mon[1], total: sum(mon[1]), abilities,
+      moves: simulateMoveset(moves, STARTER_LEVEL).held,
+      eff: effectiveness(monTypes(s.id), abilities.length === 1 ? abilities[0] : undefined) };
+  });
+  const shown = list.filter(s => s.stats);
+  const row = (label, cell, cls = '') => `<div class="cmp-label ${cls}">${label}</div>`
+    + list.map(s => `<div class="cmp-cell ${cls}">${s.stats ? cell(s) : ''}</div>`).join('');
+  // Nur hervorheben, wenn es etwas zu vergleichen gibt
+  const best = value => {
+    const all = shown.map(value), max = Math.max(...all);
+    return s => all.length > 1 && value(s) === max && all.some(v => v < max) ? 'best' : '';
+  };
+  const number = (label, value, bar, cls = '') => {
+    const top = best(value);
+    return row(label, s => `<div class="stat ${top(s)}">${bar ? `<i style="--w:${Math.min(100, Math.round(value(s) / 180 * 100))}%;--c:${bar};"></i>` : ''}<b>${value(s)}</b></div>`, 'num ' + cls);
+  };
+  const weak = s => [[4, '4×'], [2, '2×']].filter(([m]) => s.eff[m].length)
+    .map(([m, t]) => `<div class="weak"><b>${t}</b><div class="types">${typeBadges(s.eff[m], true)}</div></div>`).join('') || '<span class="muted">keine</span>';
+
+  const place = i => list.length === 3 ? BALL_PLACES[i] : `Ball ${i + 1}`;
+  const top = list.map(s => `<div class="cmp-top">
+      <span class="label">${place(s.i)}</span>
+      ${s.stats ? `<button class="starter-name" onclick="selectStarter(${s.id})" title="Details anzeigen"><img class="sprite" src="${spriteUrl(s.id)}" alt=""><b>${esc(s.name)}</b></button>
+      <div class="types">${typeBadges(monTypes(s.id), true)}</div>`
+      : open[s.key] ? `<div class="sprite empty">?</div><b>${esc(s.name)}</b><span class="muted">unbekannter Name</span>`
+      : `<button class="closed" onclick="openStarter('${slot}',1,${s.i})" aria-label="Starter aufdecken: ${place(s.i)}">${BALL}<span>Aufdecken</span></button>`}
+    </div>`).join('');
+
+  return `<div class="cmp" style="--n:${list.length};">
+    <div class="cmp-label"></div>${top}
+    ${!shown.length ? '' : row('Schwächen', weak)
+      + STATS.map(([label, color], k) => number(label, s => s.stats[k], color)).join('')
+      + number('Summe', s => s.total, '', 'last')
+      + row('Fähigkeit', s => s.abilities.map(a => wikiLink(abilityName(a))).join('<span class="muted"> oder </span>'))
+      + row(`Attacken auf Lv. ${STARTER_LEVEL}`, s => s.moves.map(m => `<a class="tm" style="--c:${TYPE_COLORS[POKEDATA.types[POKEDATA.moves[m][1]]]};" href="${wikiUrl(moveName(m))}" target="_blank" rel="noopener" title="Im PokéWiki öffnen">${esc(moveName(m))}</a>`).join(''), 'moves')
+      + row('Endentwicklung', s => open[s.key] > 1 ? finalStageBlock(s.id)
+          : `<button class="btn small" onclick="openStarter('${slot}',2,${s.i})">Zeigen</button>`)}
+  </div>`;
+}
+
+function renderStarters() {
+  const box = document.getElementById('pi-starters-box'), open = openBalls();
+  // Wer schon gewaehlt hat, braucht den Kasten nicht mehr — die anderen noch
+  const sets = getPlayers().map(p => ({ ...p, list: startersOf(p.slot) })).filter(p => p.list.length && !starterChosen(p.slot));
+  box.style.display = sets.length ? '' : 'none';
+  rebuild(box, sets.map(p => {
+    const all = p.list.every(s => open[s.key]), any = p.list.some(s => open[s.key]);
+    return `<div class="panel ${SITE.players.length > 1 ? 'player' : ''} ${any ? 'open' : ''}" style="--c:${p.color};">
+      <div class="head">Starter${SITE.players.length > 1 ? ' von ' + esc(p.label) : ' zur Wahl'}
+        <span class="end">${all ? '' : `<button class="btn small" onclick="openStarter('${p.slot}',1)">Alle aufdecken</button>`}
+        ${any ? `<button class="btn small" onclick="openStarter('${p.slot}',0)">Verdecken</button>` : ''}</span></div>
+      ${starterCompare(p.slot)}
+    </div>`;
+  }).join(''));
 }
 
 // ══ KARTE + DETAILFENSTER FUER EIN GEFANGENES POKEMON ══
@@ -324,25 +461,20 @@ function hpInfo(m) {
   const ratio = has ? Math.max(0, Math.min(1, m.curHP / m.maxHP)) : 1;
   return { has, ratio, ko: has && m.curHP === 0, color: ratio > 0.5 ? '#a5d6a7' : ratio > 0.2 ? '#ffd54f' : '#ef5350' };
 }
+function hpBar(m) {
+  const hp = hpInfo(m);
+  return hp.has ? `<div class="hp" style="--hp:${hp.color};--w:${hp.ratio * 100}%;"><span></span>${m.curHP}/${m.maxHP}</div>` : '';
+}
 
 function liveMonCard(m, isMarkedDead) {
-  const name = pokeName(m.species), hp = hpInfo(m), dead = hp.ko || isMarkedDead;
+  const name = pokeName(m.species), dead = hpInfo(m).ko || isMarkedDead;
   return `
-    <div style="display:flex;gap:8px;align-items:center;background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:6px 8px;${dead ? 'opacity:0.5;' : ''}">
-      <img src="${spriteUrl(m.species)}" alt="" style="width:42px;height:42px;image-rendering:pixelated;flex-shrink:0;${dead ? 'filter:grayscale(1);' : ''}">
-      <div style="flex:1;min-width:0;">
-        <div style="display:flex;justify-content:space-between;gap:6px;align-items:baseline;">
-          <div class="cut" style="font-weight:700;font-size:12px;${m.nick ? '' : 'font-style:italic;color:var(--muted);'}" title="${esc(m.nick || name)} · ${esc(name)}">${esc(m.nick || name)}</div>
-          <div style="font-family:'Press Start 2P',monospace;font-size:9px;color:var(--gold);flex-shrink:0;">Lv${m.level ?? '?'}</div>
-        </div>
-        <div class="cut" style="font-size:10px;color:var(--muted);">${esc(name)}</div>
-        ${hp.has ? `
-          <div style="display:flex;align-items:center;gap:5px;margin-top:3px;">
-            <div style="flex:1;height:5px;background:rgba(0,0,0,0.35);border-radius:3px;overflow:hidden;">
-              <div style="width:${hp.ratio * 100}%;height:100%;background:${hp.color};"></div>
-            </div>
-            <div style="font-family:'Press Start 2P',monospace;font-size:8px;color:${hp.color};flex-shrink:0;">${m.curHP}/${m.maxHP}</div>
-          </div>` : ''}
+    <div class="mon ${dead ? 'dead' : ''}">
+      <img class="sprite s" src="${spriteUrl(formOf(m))}" alt="">
+      <div>
+        <div class="mon-name"><b class="cut">${esc(m.nick || name)}</b><small class="cut">${m.nick ? esc(name) : ''}</small><span class="lv">Lv. ${m.level ?? '?'}</span></div>
+        <div class="types">${typeBadges(monTypes(formOf(m)), true)}</div>
+        ${hpBar(m)}
       </div>
     </div>`;
 }
@@ -351,65 +483,44 @@ function liveMonCard(m, isMarkedDead) {
 function showLiveDetail(slot, source, idx) {
   const at = liveOf(slot), m = at && at[source][idx];
   if (!m) return;
-  const where = source === 'team' ? `Team Slot ${idx + 1}` : `PC-Box ${m.box ?? '?'}-${m.slot ?? idx + 1}`;
+  const where = source === 'team' ? `Team, Platz ${idx + 1}` : `PC-Box ${m.box ?? '?'}, Platz ${m.slot ?? idx + 1}`;
   const player = getPlayers().find(p => p.slot === slot);
-  showMonDetail(m, SITE.players.length > 1 ? `${player.label} · ${where}` : where);
+  showMonDetail(m, SITE.players.length > 1 ? `${player.label} · ${where}` : where, slot);
 }
 
 function hideMonDetail() {
   document.getElementById('mon-detail-modal').style.display = 'none';
 }
-function showMonDetail(m, title) {
-  const name = pokeName(m.species), hp = hpInfo(m), mon = POKEDATA.mon[m.species];
-  const types = monTypes(m.species), eff = effectiveness(types);
+function showMonDetail(m, title, slot) {
+  const form = formOf(m), name = pokeName(m.species), mon = POKEDATA.mon[form];
+  const types = monTypes(form), eff = effectiveness(types, m.ability);
+  const tms = slot ? usableMachines(slot, m) : [];
   const moves = (m.moves || []).filter(x => x > 0);
-  const row = (label, list, color) => !list.length ? '' : `
-    <div style="display:flex;align-items:center;gap:8px;">
-      <span style="min-width:34px;color:${color};font-family:'Press Start 2P',monospace;font-size:9px;">${label}</span>
-      <div style="display:flex;flex-wrap:wrap;gap:3px;">${typeBadges(list, true)}</div>
-    </div>`;
-  const head = 'color:var(--muted);font-size:10px;letter-spacing:1px;';
-  document.getElementById('mon-detail-title').textContent = title;
+  const row = (label, list, color) => !list.length ? ''
+    : `<div class="eff" data-label="${label}" style="--c:${color};padding:3px 0;"><div class="types">${typeBadges(list, true)}</div></div>`;
+  document.getElementById('mon-detail-modal-title').textContent = title;
   document.getElementById('mon-detail-body').innerHTML = `
-    <div style="display:flex;gap:14px;align-items:flex-start;margin-bottom:16px;">
-      <img src="${spriteUrl(m.species)}" alt="" style="width:96px;height:96px;image-rendering:pixelated;flex-shrink:0;${hp.ko ? 'filter:grayscale(1);opacity:0.6;' : ''}">
-      <div style="flex:1;min-width:0;">
-        <div style="font-weight:700;font-size:18px;">${m.nick ? esc(m.nick) : wikiLink(name)}</div>
-        <div style="font-size:13px;color:var(--muted);">${wikiLink(name)} · #${String(m.species).padStart(3, '0')}</div>
-        ${m.level ? `<div style="font-family:'Press Start 2P',monospace;font-size:12px;color:var(--gold);margin-top:6px;">Lv ${m.level}</div>` : ''}
-        ${hp.has ? `
-          <div style="margin-top:8px;">
-            <div style="font-size:12px;color:${hp.color};font-weight:600;">${m.curHP}/${m.maxHP} KP${hp.ko ? ' 💀' : ''}</div>
-            <div style="width:100%;max-width:240px;height:6px;background:var(--surface2);border-radius:3px;overflow:hidden;margin-top:3px;">
-              <div style="width:${hp.ratio * 100}%;height:100%;background:${hp.color};"></div>
-            </div>
-          </div>` : ''}
-        <div style="display:flex;gap:5px;margin-top:8px;flex-wrap:wrap;">${typeBadges(types, true)}</div>
+    <div class="detail-top ${hpInfo(m).ko ? 'dead' : ''}">
+      <img class="sprite" src="${spriteUrl(form)}" alt="">
+      <div>
+        <div style="font-weight:700;font-size:20px;">${m.nick ? esc(m.nick) : wikiLink(name)}</div>
+        <div class="muted">${m.nick ? wikiLink(name) + ' · ' : ''}#${String(m.species).padStart(3, '0')}${m.level ? ` · <span class="lv">Lv. ${m.level}</span>` : ''}</div>
+        ${hpBar(m)}
+        <div class="types" style="margin-top:6px;">${typeBadges(types)}</div>
       </div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;font-size:12px;">
-      <div class="detail-box"><div style="${head}">ITEM</div>${m.item ? wikiLink(itemName(m.item)) : '–'}</div>
-      <div class="detail-box"><div style="${head}">FÄHIGKEIT</div>${m.ability ? wikiLink(abilityName(m.ability)) : '–'}</div>
+    <div class="cols" style="grid-template-columns:1fr 1fr;gap:10px;">
+      <div class="detail-box"><div class="label">Item</div>${m.item ? wikiLink(itemName(m.item)) : '–'}</div>
+      <div class="detail-box"><div class="label">Fähigkeit</div>${m.ability ? wikiLink(abilityName(m.ability)) : '–'}</div>
     </div>
+    <div class="detail-box"><div class="label">Attacken</div>
+      ${moves.length ? `<div class="moves4">${moves.map(x => wikiBox(moveName(x))).join('')}</div>` : '<div class="muted">Keine Daten</div>'}
+    </div>
+    ${tms.length ? `<div class="detail-box"><div class="label">Könnte es jetzt lernen (TMs und VMs im Beutel)</div><div class="types">${tms.map(machineChip).join('')}</div></div>` : ''}
     ${mon ? `
-    <div class="detail-box">
-      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">
-        <div style="${head}">BASISWERTE</div>
-        <div style="font-family:'Press Start 2P',monospace;font-size:11px;color:var(--gold);">BST: <span id="mon-detail-bst"></span></div>
-      </div>
-      <div id="mon-detail-stats" style="display:flex;flex-direction:column;gap:5px;"></div>
+    <div class="detail-box"><div class="label">Schwächen und Resistenzen${abilityMatters(m.ability) ? ` · mit ${esc(abilityName(m.ability))}` : ''}</div>
+      ${row('4×', eff[4], '#ff6b66')}${row('2×', eff[2], '#ff8a5c')}${row('½', eff[0.5], '#7ccf80')}${row('¼', eff[0.25], '#4dc2b5')}${row('0×', eff[0], '#929dcc')}
     </div>
-    <div class="detail-box">
-      <div style="${head}margin-bottom:6px;">SCHWÄCHEN / RESISTENZEN</div>
-      <div style="display:flex;flex-direction:column;gap:4px;">
-        ${row('4×', eff[4], '#ef5350')}${row('2×', eff[2], '#ff7043')}${row('½×', eff[0.5], '#66bb6a')}${row('¼×', eff[0.25], '#26a69a')}${row('0×', eff[0], '#7986cb')}
-      </div>
-    </div>` : ''}
-    <div class="detail-box">
-      <div style="${head}margin-bottom:6px;">⚔ ATTACKEN</div>
-      ${moves.length ? moves.map(x => `<a href="${wikiUrl(moveName(x))}" target="_blank" rel="noopener" class="wiki-box">${esc(moveName(x))}</a>`).join('')
-                     : '<div style="color:var(--muted);font-size:12px;">Keine Daten</div>'}
-    </div>`;
-  if (mon) showStats(mon[1], document.getElementById('mon-detail-stats'), document.getElementById('mon-detail-bst'));
+    <div class="detail-box stack" style="gap:5px;"><div class="label">Basiswerte · gesamt ${mon[1].reduce((a, b) => a + b, 0)}</div>${statRows(mon[1])}</div>` : ''}`;
   document.getElementById('mon-detail-modal').style.display = 'flex';
 }

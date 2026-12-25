@@ -6,7 +6,8 @@ bridge.py / bridge_duo.py / bridge_trio.py. Nur Python-Standardbibliothek.
 
 Geschrieben wird immer nur, was sich geändert hat, und zwar in EINEM Vorgang:
 
-  autoTeam_<slot>/...      Team, Box, Gegner, Map, Orden  (Solo: autoTeam)
+  autoTeam_<slot>/...      Team, Box, Gegner, Map, Orden, Beutel  (Solo: autoTeam)
+  items_<slot>             was laut ROM wo liegt (bw2_rom.py)     (Solo: items)
   log_<slot>/enc/<pid>     wilde Begegnung; die Website verbucht und löscht sie
   log_<slot>/ko/<pid>      Pokémon mit 0 KP
   log_<slot>/last          PID des letzten protokollierten Gegners
@@ -32,44 +33,54 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-VERSION = 2                  # "bridge" im Live-Stand; daran erkennt die Website das Protokoll
+import bw2_rom
+
+VERSION = 3                  # "bridge" im Live-Stand; ab 2 gibt es das Protokoll
 POLL_INTERVAL = 0.5          # Sekunden zwischen zwei Blicken in die state.json
 RUN_CHECK_INTERVAL = 3.0     # Sekunden zwischen Abfragen des aktiven Runs
 HEARTBEAT = 3.0              # so oft melden, wenn sich im Spiel nichts ändert
 SERVER_TIME = {".sv": "timestamp"}
 
-# Konto für den Firebase-Login (siehe firebase/ANLEITUNG.md). Die Adresse gibt es
-# nicht wirklich, sie ist nur der Kontoname. Ohne Passwort wird sie nicht benutzt.
-LOGIN_EMAIL = "runde@bw2-tracker.example"
+
+def account_email(name: str) -> str:
+    """Firebase kennt nur E-Mail-Adressen; diese gibt es nicht, sie sind nur Kontonamen."""
+    return re.sub(r"[^a-z0-9]", "", name.lower()) + "@bw2-tracker.example"
+
 
 # players: Aufrufname -> Slot in der Datenbank. Bei Trio heißen die Slots aus
 # historischen Gründen linus/jonah/jannik; daran hängen alle bestehenden Runs.
 # api_key ist die öffentliche Web-Kennung aus der site-config.js, kein Geheimnis.
+# accounts: wer ein eigenes Konto hat (siehe firebase/ANLEITUNG.md). Das Konto
+# gehört zur Person, nicht zum Slot — die Plätze wechseln von Runde zu Runde.
 MODES = {
     "Trio": {
         "firebase": "https://bw2-soullink-968ec-default-rtdb.europe-west1.firebasedatabase.app",
         "api_key": "AIzaSyBcel4-Nel9NC0QY9YhxF_uiKPkvedouts",
-        "namespace": "", "data": "",
+        "namespace": "", "runs": "__runs__/", "data": "",
         "players": {"spieler1": "linus", "spieler2": "jonah", "spieler3": "jannik"},
+        "accounts": ("Linus", "Jonah", "Jannik", "Glenn"),
     },
     "Duo": {
         "firebase": "https://bw2-duo-default-rtdb.europe-west1.firebasedatabase.app",
         "api_key": "AIzaSyD7taVvPbBvk-E-nTWeyEvZelmv1TcnzTc",
-        "namespace": "", "data": "",
+        "namespace": "", "runs": "__runs__/", "data": "",
         "players": {"p1": "p1", "p2": "p2"},
+        "accounts": ("Linus", "Jonah", "Jannik", "Glenn"),
     },
     "Solo": {
         "firebase": "https://bw2-nuzlocke-default-rtdb.europe-west1.firebasedatabase.app",
         "api_key": "AIzaSyDpb4vbA0FSgPN1rYIzZHv0vHJjZtuFVTI",
-        "namespace": "slt_9k3xq7m2/", "data": "slt_9k3xq7m2/data/",
+        "namespace": "slt_9k3xq7m2/", "runs": "runs/", "data": "slt_9k3xq7m2/data/",
         "players": {},
+        "accounts": ("Linus",),
     },
 }
 
 # Felder aus der state.json. Fehlt eines (z. B. "enemy" nach dem Kampf), wird es
 # auch in der Datenbank geleert.
-FIELDS = ("mapHeader", "mapHeaderChild", "mapHeaderParent", "team", "box", "enemy",
-          "enemyTeam", "battleType", "badges", "teamCount", "boxCount")
+BATTLE_FIELDS = ("enemy", "enemyTeam", "enemyField", "battleType", "battleKind", "ownHP")
+FIELDS = ("mapHeader", "mapHeaderChild", "mapHeaderParent", "team", "box", "badges",
+          "teamCount", "boxCount", "bag", "got") + BATTLE_FIELDS
 
 
 def request(url: str, method: str = "GET", body=None, timeout: float = 5):
@@ -84,33 +95,53 @@ def request(url: str, method: str = "GET", body=None, timeout: float = 5):
 def explain(e: Exception) -> str:
     if isinstance(e, urllib.error.HTTPError):
         if e.code in (401, 403):
-            return "Firebase lehnt ab: Passwort fehlt/falsch oder der Run wurde gelöscht."
+            return "Firebase lehnt ab: Anmeldung (Name + Passwort) fehlt oder der Run wurde gelöscht."
         return f"Firebase HTTP {e.code}: {e.reason}"
     if isinstance(e, urllib.error.URLError):
         return f"Netzwerk: {e.reason}"
     return str(e) or type(e).__name__
 
 
-class Login:
-    """Anmeldung mit E-Mail + Passwort; das Zugangs-Token gilt je eine Stunde."""
+def auth_call(api_key: str, action: str, **body) -> dict:
+    """Firebase-Anmeldedienst. Lehnt er ab, steht sein Fehlercode im PermissionError."""
+    try:
+        return request(f"https://identitytoolkit.googleapis.com/v1/accounts:{action}?key={api_key}", "POST", body)
+    except urllib.error.HTTPError as e:
+        if e.code != 400:
+            raise
+        raise PermissionError(json.loads(e.read())["error"]["message"].split(" ")[0]) from None
 
-    def __init__(self, api_key: str, password: str, email: str = LOGIN_EMAIL):
-        self.api_key, self.password, self.email = api_key, password, email
+
+# Fehlercodes, solange die Anmeldung im Firebase-Projekt noch nicht eingeschaltet ist
+LOGIN_OFF = ("CONFIGURATION_NOT_FOUND", "OPERATION_NOT_ALLOWED", "PASSWORD_LOGIN_DISABLED")
+
+
+class Login:
+    """Anmeldung mit Name + Passwort; das Zugangs-Token gilt je eine Stunde."""
+
+    def __init__(self, api_key: str, name: str, password: str):
+        self.api_key, self.name, self.password = api_key, name, password
         self._token, self._until = "", 0.0
 
     def token(self) -> str:
+        """Token für ?auth=... — leer, solange es im Projekt noch keinen Login gibt."""
         if time.time() >= self._until:
             try:
-                res = request("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key="
-                              + self.api_key, "POST",
-                              {"email": self.email, "password": self.password, "returnSecureToken": True})
-            except urllib.error.HTTPError as e:
-                if e.code == 400:
-                    raise PermissionError("Anmeldung abgelehnt — Passwort prüfen.") from None
-                raise
+                res = auth_call(self.api_key, "signInWithPassword", email=account_email(self.name),
+                                password=self.password, returnSecureToken=True)
+            except PermissionError as e:
+                if str(e) not in LOGIN_OFF:
+                    raise PermissionError(f"Anmeldung als {self.name} abgelehnt — Name und Passwort prüfen."
+                                          if "TOO_MANY" not in str(e) else
+                                          "Zu viele Anmeldeversuche — ein paar Minuten warten.") from None
+                res = {"idToken": "", "expiresIn": "900"}
             self._token = res["idToken"]
             self._until = time.time() + int(res["expiresIn"]) - 300
         return self._token
+
+    def query(self) -> str:
+        token = self.token()
+        return f"?auth={token}" if token else ""
 
     def reset(self) -> None:
         self._until = 0.0
@@ -123,16 +154,20 @@ class Bridge(threading.Thread):
     """
 
     def __init__(self, mode: str, slot: str | None, state_file: Path, report,
-                 starters: list[str] | None = None, run_id: str | None = None, password: str = ""):
+                 rom: Path | None = None, run_id: str | None = None,
+                 account: str = "", password: str = ""):
         super().__init__(daemon=True)
         self.cfg = MODES[mode]
         self.state_file = Path(state_file)
         self.report = report
-        self.starters = starters
+        self.rom = rom
+        self.starters: list[str] | None = None
+        self.items: dict | None = None
         self.fixed_run = run_id
-        self.login = Login(self.cfg["api_key"], password) if password else None
+        self.login = Login(self.cfg["api_key"], account, password) if account and password else None
         suffix = f"_{slot}" if slot else ""
-        self.live_key, self.log_key, self.starters_key = (n + suffix for n in ("autoTeam", "log", "starters"))
+        self.live_key, self.log_key, self.starters_key, self.items_key = (
+            n + suffix for n in ("autoTeam", "log", "starters", "items"))
 
         self.stop_flag = threading.Event()
         self.pushes = 0
@@ -144,18 +179,34 @@ class Bridge(threading.Thread):
         self._mtime = 0.0
         self._last_push = 0.0
         self._warned = False
+        self._created = time.time()
 
     def _reset_run_state(self) -> None:
         self.sent: dict = {}              # was in der Datenbank steht (je Feld)
         self.pending: dict = {}           # noch nicht übertragene Ereignisse
         self.known_enemies: set = set()   # Gegner, die schon protokolliert sind
         self.fainted: set = set()         # PIDs mit 0 KP, die schon protokolliert sind
+        self.rom_sent = False             # Starter und Fundorte: einmal je Run
+
+    def _read_rom(self) -> None:
+        """Starter aus der Logdatei, Fundorte aus der ROM. Fehlt etwas, geht es ohne weiter."""
+        if not self.rom:
+            return
+        self.starters = parse_starters(self.rom)
+        # Nur die Anzahl: die Namen verraet die Website erst auf Klick
+        self.report("info", f"{len(self.starters)} Starter gelesen." if self.starters
+                    else "Keine Randomizer-Logdatei neben der ROM — Starter bleiben leer.")
+        try:
+            self.items = bw2_rom.read_items(self.rom)
+            self.report("info", f"{len(self.items['entries'])} Item-Fundorte aus der ROM gelesen.")
+        except Exception as e:             # andere Edition, beschädigte Datei ...
+            self.report("info", f"Item-Fundorte nicht lesbar ({explain(e)}) — der Items-Tab zeigt nur den Beutel.")
 
     # ── Datenbank ──
     def _db(self, path: str, method: str = "GET", body=None):
         url = f"{self.cfg['firebase']}/{urllib.parse.quote(path)}.json"
         if self.login:
-            url += "?auth=" + self.login.token()
+            url += self.login.query()
         try:
             return request(url, method, body)
         except urllib.error.HTTPError as e:
@@ -193,6 +244,7 @@ class Bridge(threading.Thread):
             self.pending = {}
         last = self._db(self._run_path(new, f"/{self.log_key}/last"))
         revived = self._db(self._run_path(new, "/revived")) or {}
+        name = self._db(f"{self.cfg['namespace']}{self.cfg['runs']}{new}/name")
         old_fainted, old_enemy = self.fainted, self._enemy_pid
         self._reset_run_state()
         self.run_id = new
@@ -202,14 +254,16 @@ class Bridge(threading.Thread):
         self.fainted = {int(p) for p in _keys(revived)} | old_fainted
         self._mtime = 0.0
         self._warned = False
-        self.report("run", new)
+        self.report("run", str(name or new))
 
     # ── Ereignisse ──
     def _collect(self, state: dict) -> None:
         enemy = state.get("enemy") or {}
         pid = self._enemy_pid = enemy.get("pid") or None
         if pid and enemy.get("species") and state.get("battleType") == "wild" and pid not in self.known_enemies:
-            entry = {"species": enemy["species"], "map": state.get("mapHeader"), "at": SERVER_TIME}
+            # demo: Bells Fang-Demo meldet die Lua als eigenen Kampf-Typ, sie landet nie
+            # hier. Die Website muss auf Route 19 also nichts mehr überspringen.
+            entry = {"species": enemy["species"], "map": state.get("mapHeader"), "at": SERVER_TIME, "demo": False}
             partner = next((m.get("pid") for m in state.get("enemyTeam") or []
                             if m.get("pid") and m["pid"] != pid), None)
             if partner:                    # wilder Doppelkampf im dunklen Gras
@@ -232,6 +286,8 @@ class Bridge(threading.Thread):
                     "species": m.get("species"), "nick": m.get("nick"), "level": m.get("level"), "at": SERVER_TIME}
 
     def _changes(self, state: dict) -> dict:
+        if self.items and state.get("flags"):
+            state["got"] = bw2_rom.collected(self.items["entries"], bytes.fromhex(state["flags"]))
         upd = {}
         for k in FIELDS:
             v = state.get(k)
@@ -250,7 +306,7 @@ class Bridge(threading.Thread):
                 return
             state = json.loads(self.state_file.read_text(encoding="utf-8"))
         except (FileNotFoundError, PermissionError):
-            if not self._mtime and not self._warned:
+            if not self._mtime and not self._warned and time.time() - self._created > 20:
                 self._warned = True
                 self.report("info", "Noch keine state.json — läuft das Lua-Skript?")
             return
@@ -272,13 +328,16 @@ class Bridge(threading.Thread):
         upd[f"{self.live_key}/bridge"] = VERSION
         if changed:
             upd[f"{self.live_key}/updatedAt"] = state.get("updatedAt")
-        if self.starters and not self.sent:
-            upd[self.starters_key] = self.starters
+        if not self.rom_sent:
+            if self.starters:
+                upd[self.starters_key] = self.starters
+            if self.items:
+                upd[self.items_key] = {"list": bw2_rom.pack(self.items["entries"]), "allVm": self.items["all_vm"]}
         upd.update(self.pending)
         self._db(self._run_path(self.run_id), "PATCH", upd)
 
         self.sent.update(changed)
-        self.pending = {}
+        self.pending, self.rom_sent = {}, True
         self._mtime = mtime
         self._last_push = time.time()
         self._last_error = ""
@@ -286,7 +345,16 @@ class Bridge(threading.Thread):
         self.report("push", f"Team {len(state.get('team') or [])} · Map {state.get('mapHeader', '?')}"
                     if state.get("team") else "warte auf Spielstand")
 
+    def _leave_battle(self) -> None:
+        """Beim Beenden mitten im Kampf: der Gegner soll nicht für immer stehen bleiben."""
+        if self.run_id and self.sent.get("enemy"):
+            try:
+                self._db(self._run_path(self.run_id, "/" + self.live_key), "PATCH", dict.fromkeys(BATTLE_FIELDS))
+            except Exception:              # kein Netz: die Website blendet ihn nach einer Weile selbst aus
+                pass
+
     def run(self) -> None:
+        self._read_rom()
         self.report("info", f"Warte auf {self.state_file.name} …")
         while not self.stop_flag.is_set():
             try:
@@ -298,7 +366,8 @@ class Bridge(threading.Thread):
                     self.report("error", text)
                 self.stop_flag.wait(2)
             self.stop_flag.wait(POLL_INTERVAL)
-        self.report("info", "Bridge gestoppt.")
+        self._leave_battle()
+        self.report("info", "Übertragung gestoppt.")
 
 
 def _keys(node) -> list:
@@ -338,8 +407,8 @@ def main(mode: str) -> None:
 
     parser = argparse.ArgumentParser(
         description=f"AutoTracker-Brücke ({mode}): schickt die state.json der Lua zur Website.",
-        epilog="Ist die Datenbank mit einem Login geschützt, steht das Passwort in der "
-               "Umgebungsvariable BW2_PASSWORD.")
+        epilog="Ist die Datenbank mit einem Login geschützt, stehen Name und Passwort in den "
+               "Umgebungsvariablen BW2_NAME und BW2_PASSWORD.")
     if players:
         # Alte Slot-Namen bleiben als Aufruf gültig (vorhandene Verknüpfungen).
         names = {**players, **{slot: slot for slot in players.values()}}
@@ -347,6 +416,7 @@ def main(mode: str) -> None:
                             help=" oder ".join(players))
     parser.add_argument("--run", default=None, help="fester Run statt des auf der Website aktiven")
     parser.add_argument("--state", default=default_state, type=Path, help=f"Standard: {default_state}")
+    parser.add_argument("--rom", default=None, type=Path, help="eure ROM, für Starter und Item-Fundorte (optional)")
     args = parser.parse_args()
 
     def report(kind: str, text: str) -> None:
@@ -356,9 +426,10 @@ def main(mode: str) -> None:
     slot = names[args.player] if players else None
     print(f"== AutoTracker-Brücke ({mode}{', ' + args.player if players else ''}) ==")
     print(f"Beobachte: {args.state}\nBeenden mit Strg+C\n")
-    bridge = Bridge(mode, slot, args.state, report, run_id=args.run,
-                    password=os.environ.get("BW2_PASSWORD", ""))
+    bridge = Bridge(mode, slot, args.state, report, rom=args.rom, run_id=args.run,
+                    account=os.environ.get("BW2_NAME", ""), password=os.environ.get("BW2_PASSWORD", ""))
     try:
         bridge.run()                       # bewusst im Hauptthread, damit Strg+C greift
     except KeyboardInterrupt:
+        bridge._leave_battle()
         print("\nBrücke gestoppt.")

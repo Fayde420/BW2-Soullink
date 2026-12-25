@@ -2,122 +2,97 @@
 <html lang="de">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0a0c13">
 <title>BW2 Tracker</title>
 <!-- Soullink-Seite für Trio UND Duo. Der Unterschied steht in site-config.js. -->
-<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Exo+2:wght@300;400;600;700&display=swap" rel="stylesheet">
-<link href="tracker.css?v=77448afd00" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23f5f5f5'/%3E%3Cpath d='M2 16a14 14 0 0 1 28 0z' fill='%23e53935'/%3E%3Cpath d='M2 16h28' stroke='%23151823' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='14' fill='none' stroke='%23151823' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%23f5f5f5' stroke='%23151823' stroke-width='3'/%3E%3C/svg%3E">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Exo+2:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="tracker.css?v=f29cadeadb" rel="stylesheet">
 </head>
 <body>
 
-<header style="position:relative;">
+<header>
   <h1 id="site-title"></h1>
-  <p id="run-subtitle">Pokémon Schwarz 2</p>
-  <button class="header-left" onclick="showRunOverview()">☰ Runs</button>
+  <button class="btn run-btn" onclick="showRunOverview()" title="Runs ansehen, anlegen und aktivieren"><svg class="i" aria-hidden="true"><use href="#i-runs"></use></svg><span id="run-subtitle" class="cut">Pokémon Schwarz 2</span></button>
+  <span id="next-cap" class="cap" title="Der nächste Arenaleiter und sein Level"></span>
   <div class="header-right" id="header-players"></div>
 </header>
-<div id="run-banner"></div>
+<div id="run-banner" style="display:none;"></div>
 
 <nav>
-  <button data-tab="pokemon" class="active" onclick="showTab('pokemon')">🔍 Pokémon</button>
-  <button data-tab="team" onclick="showTab('team')">👥 Team</button>
-  <button data-tab="links" onclick="showTab('links')">🔗 Links</button>
-  <button data-tab="encounter" onclick="showTab('encounter')">⚡ Encounter</button>
-  <button data-tab="routen" onclick="showTab('routen')">🗺️ Routen</button>
-  <button data-tab="gym" onclick="showTab('gym')">🏅 Gym / Level Cap</button>
+  <button data-tab="pokemon" class="active" onclick="showTab('pokemon')"><svg class="i" aria-hidden="true"><use href="#i-search"></use></svg><span>Pokémon</span></button>
+  <button data-tab="team" onclick="showTab('team')"><svg class="i" aria-hidden="true"><use href="#i-team"></use></svg><span>Team</span></button>
+  <button data-tab="links" onclick="showTab('links')"><svg class="i" aria-hidden="true"><use href="#i-link"></use></svg><span>Links</span></button>
+  <button data-tab="encounter" onclick="showTab('encounter')"><svg class="i" aria-hidden="true"><use href="#i-grass"></use></svg><span>Encounter</span></button>
+  <button data-tab="routen" onclick="showTab('routen')"><svg class="i" aria-hidden="true"><use href="#i-map"></use></svg><span>Routen</span></button>
+  <button data-tab="items" onclick="showTab('items')"><svg class="i" aria-hidden="true"><use href="#i-bag"></use></svg><span>Items</span></button>
+  <button data-tab="gym" onclick="showTab('gym')"><svg class="i" aria-hidden="true"><use href="#i-medal"></use></svg><span>Gym<span> / Level Cap</span></span></button>
 </nav>
 
 <!-- ══ LINKS ══ -->
 <div id="tab-links" class="tab">
-  <p class="section-title">Soullinks · Live</p>
+  <!-- Wo ist wer gerade? -->
+  <div id="links-status" class="cols"></div>
 
-  <div style="display:flex;justify-content:flex-end;margin-bottom:12px;gap:8px;">
-    <button id="graveyard-btn" onclick="showGraveyard()" title="Gefallene Soullinks anzeigen" style="display:none;background:var(--surface2);border:1px solid var(--dead);color:var(--dead);padding:7px 14px;border-radius:4px;cursor:pointer;font-family:'Exo 2',sans-serif;font-size:12px;">💀 Friedhof (<span id="graveyard-count">0</span>)</button>
-    <button onclick="showMapMappings()" title="Alle Map-Zuordnungen verwalten" style="background:var(--surface2);border:1px solid var(--border);color:var(--muted);padding:7px 14px;border-radius:4px;cursor:pointer;font-family:'Exo 2',sans-serif;font-size:12px;">🗺 Zuordnungen</button>
-    <button onclick="openManualLinkModal()" style="background:var(--accent);border:none;color:var(--bg);padding:7px 14px;border-radius:4px;cursor:pointer;font-family:'Exo 2',sans-serif;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;">+ Manueller Link</button>
+  <div class="toolbar">
+    <button id="graveyard-btn" class="btn red" onclick="showGraveyard()" style="display:none;"><svg class="i" aria-hidden="true"><use href="#i-skull"></use></svg> Friedhof (<span id="graveyard-count">0</span>)</button>
+    <button class="btn" onclick="showMapMappings()"><svg class="i" aria-hidden="true"><use href="#i-map"></use></svg> Map-Zuordnungen</button>
+    <button class="btn-primary" onclick="openManualLinkModal()"><svg class="i" aria-hidden="true"><use href="#i-plus"></use></svg> Manueller Link</button>
   </div>
 
-  <!-- Spieler-Status (Map, Alter, Map-Mapping-UI bei unbekannter Map) -->
-  <div id="links-status" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:18px;"></div>
-
-  <!-- Soullink-Listen in 2 Spalten: Team und Box -->
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:18px;">
-    <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;">
-      <div style="font-family:'Press Start 2P',monospace;font-size:10px;color:var(--accent3);letter-spacing:1px;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--border);">⚔ TEAM</div>
-      <div id="links-team-list" style="display:flex;flex-direction:column;gap:10px;"></div>
-    </div>
-    <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;">
-      <div style="font-family:'Press Start 2P',monospace;font-size:10px;color:var(--muted);letter-spacing:1px;margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--border);">📦 BOX</div>
-      <div id="links-box-list" style="display:flex;flex-direction:column;gap:10px;"></div>
-    </div>
-  </div>
-
-  <div id="live-empty" style="display:none;text-align:center;color:var(--muted);padding:40px;font-size:13px;line-height:1.6;">
+  <div id="live-empty" class="empty" style="display:none;">
     Noch keine Live-Daten.<br>
-    Jeder Mitspieler startet den BW2-Tracker-Starter (oder seine Startdatei aus dem Ordner <code style="background:var(--surface2);padding:2px 6px;border-radius:3px;">tracker</code>)
-    und lädt <code style="background:var(--surface2);padding:2px 6px;border-radius:3px;">live_team.lua</code> in BizHawk.
+    Jeder Mitspieler startet den BW2-Tracker-Starter und klickt dort auf <b>Starten</b>.
+  </div>
+
+  <div class="cols links-cols">
+    <div class="panel">
+      <div class="head">Team</div>
+      <div id="links-team-list" class="stack"></div>
+    </div>
+    <div class="panel">
+      <div class="head">Box</div>
+      <div id="links-box-list" class="stack"></div>
+    </div>
   </div>
 </div>
 
 <!-- ══ TEAM ══ -->
 <div id="tab-team" class="tab">
-  <p class="section-title">Live-Team</p>
-  <div id="team-empty" style="display:none;text-align:center;color:var(--muted);padding:40px;font-size:13px;">
-    Noch keine Live-Daten — sobald ein Spieler seine Bridge laufen lässt, erscheint hier das Team.
+  <div id="team-empty" class="empty" style="display:none;">
+    Noch keine Live-Daten — sobald ein Spieler auf <b>Starten</b> klickt, erscheint hier das Team.
   </div>
-  <div id="team-tab-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;"></div>
+  <div id="team-tab-body" class="cols"></div>
 </div>
 
 <!-- ══ ENCOUNTER ══ -->
 <div id="tab-encounter" class="tab">
-  <p class="section-title">Encounter-Tracker</p>
   <div class="toolbar">
     <div class="poke-dropdown-wrap" style="max-width:320px;">
-      <input class="poke-search" id="enc-search" type="text" placeholder="Pokémon suchen..." autocomplete="off"
+      <input class="poke-search" id="enc-search" type="text" placeholder="Encounter suchen…" aria-label="Encounter suchen" autocomplete="off"
         onfocus="this.select();pokeDrop(this, id => jumpToEncounter(id))" oninput="pokeDrop(this, id => jumpToEncounter(id))"
         onkeydown="if(event.key==='Enter')pickPokemon(matchPokemon(this.value))" onblur="closePokeDrop()">
     </div>
   </div>
   <div class="table-wrapper">
-    <table class="encounter-table">
+    <table>
       <thead><tr id="encounter-head"></tr></thead>
       <tbody id="encounter-body"></tbody>
     </table>
   </div>
 </div>
 
-<!-- ══ FRIEDHOF ══ -->
-<div id="graveyard-modal" onclick="if(event.target===this)hideGraveyard()" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:5900;align-items:center;justify-content:center;">
-  <div style="background:var(--surface);border:1px solid var(--dead);border-radius:12px;padding:24px;width:min(620px,92vw);max-height:82vh;overflow-y:auto;">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-      <div style="font-family:'Press Start 2P',monospace;font-size:10px;color:var(--dead);letter-spacing:1px;">💀 Friedhof</div>
-      <button onclick="hideGraveyard()" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:22px;">×</button>
-    </div>
-    <div id="graveyard-list" style="display:flex;flex-direction:column;gap:8px;"></div>
-  </div>
-</div>
-
-<!-- ══ MANUELLER LINK ══ -->
-<div id="manual-link-modal" onclick="if(event.target===this)hideManualLinkModal()" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:6000;align-items:center;justify-content:center;cursor:zoom-out;">
-  <div onclick="event.stopPropagation()" style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:20px;width:min(760px,94vw);max-height:90vh;overflow-y:auto;cursor:auto;">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-family:'Press Start 2P',monospace;font-size:11px;color:var(--accent);letter-spacing:1px;">+ MANUELLER LINK</div>
-      <button onclick="hideManualLinkModal()" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:22px;line-height:1;padding:0 4px;">×</button>
-    </div>
-    <div style="font-size:11px;color:var(--muted);margin-bottom:14px;">Wähle pro Spieler ein Pokémon aus Team oder Box und optional eine Route. Bei „Link erstellen" wird der Soullink eingetragen.</div>
-    <div id="manual-link-body"></div>
-  </div>
-</div>
-
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
-<script src="site-config.js?v=c846fbffe8"></script>
-<script src="pokedata.js?v=025ec4bbad"></script>
-<script src="gamedata.js?v=668ad0ba7b"></script>
-<script src="layout.js?v=2589ab16fa"></script>
-<script src="tracker-core.js?v=daf77467d5"></script>
-<script src="pokeinfo.js?v=ac15031330"></script>
-<script src="soullink-core.js?v=c1dc04f66e"></script>
+<script src="site-config.js?v=7d959199c3"></script>
+<script src="pokedata.js?v=890b7f78e8"></script>
+<script src="gamedata.js?v=d53c6e03a3"></script>
+<script src="layout.js?v=c00bd4ca32"></script>
+<script src="tracker-core.js?v=32f1b9e32b"></script>
+<script src="pokeinfo.js?v=af2191fab4"></script>
+<script src="items.js?v=7df58bc12b"></script>
+<script src="soullink-core.js?v=37cafd09b4"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 // Gemeinsamer Kern aller drei Tracker-Seiten (Trio, Duo, Solo).
 // Reihenfolge der Skripte: site-config, pokedata, gamedata, layout, tracker-core,
-// pokeinfo, dann soullink-core (Trio/Duo) bzw. solo-core.
+// pokeinfo, items, dann soullink-core (Trio/Duo) bzw. solo-core.
 //
 //   1. Ausgabe absichern    2. Anmelden + Start    3. Schreiben
 //   4. Runs: ansehen/aktivieren    5. Ordner    6. Daten vereinheitlichen
@@ -19,6 +19,11 @@ function jsArg(v) { return esc(JSON.stringify(String(v ?? ''))); }
 let db = null;
 let _unlock = null;
 
+// Firebase kennt nur E-Mail-Adressen; diese gibt es nicht, sie sind nur Kontonamen.
+// Gegenstueck in Python: account_email() in autotracker/bw2_bridge.py.
+function accountEmail(name) { return name.toLowerCase().replace(/[^a-z0-9]/g, '') + '@bw2-tracker.example'; }
+function logout() { firebase.auth().signOut(); }
+
 function startWhenUnlocked(boot) {
   firebase.initializeApp(SITE.firebase);
   const screen = document.getElementById('password-screen');
@@ -31,8 +36,16 @@ function startWhenUnlocked(boot) {
     db = firebase.database();
     boot();
   };
-  if (SITE.login.email) {
+  if (SITE.login.active) {
+    const select = document.getElementById('pw-name');
+    select.innerHTML = SITE.login.names.map(n => `<option>${esc(n)}</option>`).join('');
+    const last = localStorage.getItem(SITE.storage + '_name');
+    if (SITE.login.names.includes(last)) select.value = last;
+    select.style.display = '';
     firebase.auth().onAuthStateChanged(user => {
+      const name = user && (SITE.login.names.find(n => accountEmail(n) === user.email) || user.email);
+      document.getElementById('account-name').textContent = name || '';
+      document.getElementById('account').style.display = user ? '' : 'none';
       if (user) return _unlock();
       screen.style.display = 'flex';
       input.focus();
@@ -48,11 +61,22 @@ async function checkPassword() {
   const input = document.getElementById('pw-input');
   const error = document.getElementById('pw-error');
   const fail = text => { error.textContent = text; error.style.display = 'block'; input.value = ''; input.focus(); };
-  if (SITE.login.email) {
-    try { await firebase.auth().signInWithEmailAndPassword(SITE.login.email, input.value); }
+  if (SITE.login.active) {
+    const name = document.getElementById('pw-name').value;
+    try {
+      await firebase.auth().signInWithEmailAndPassword(accountEmail(name), input.value);
+      localStorage.setItem(SITE.storage + '_name', name);
+      input.value = '';
+      error.style.display = 'none';
+    }
     catch (e) {
-      fail(e && e.code === 'auth/network-request-failed' ? 'Keine Verbindung'
-         : e && e.code === 'auth/too-many-requests' ? 'Zu viele Versuche — kurz warten' : 'Falsches Passwort');
+      fail({
+        'auth/network-request-failed': 'Keine Verbindung',
+        'auth/too-many-requests': 'Zu viele Versuche — kurz warten',
+        'auth/user-disabled': 'Dieses Konto ist gesperrt',
+        'auth/configuration-not-found': 'Die Anmeldung ist in Firebase noch nicht eingeschaltet',
+        'auth/operation-not-allowed': 'Die Anmeldung ist in Firebase noch nicht eingeschaltet',
+      }[e && e.code] || 'Falsches Passwort');
     }
     return;
   }
@@ -314,32 +338,25 @@ function renderRunList() {
       : all.filter(([, m]) => ((m && m.folder) || null) === _selectedFolder))
     .sort((a, b) => ((b[1] || {}).created || 0) - ((a[1] || {}).created || 0));
   if (!entries.length) {
-    list.innerHTML = `<div style="color:var(--muted);font-size:13px;text-align:center;padding:16px;">${
-      all.length ? 'Keine Runs in dieser Ansicht.' : 'Noch keine Runs. Erstelle deinen ersten!'}</div>`;
+    list.innerHTML = `<div class="empty">${all.length ? 'Keine Runs in diesem Ordner.' : 'Noch keine Runs. Erstelle deinen ersten!'}</div>`;
     return;
   }
-  const badge = (text, color) => `<span style="font-size:9px;color:${color};font-family:'Press Start 2P',monospace;">${text}</span>`;
   list.innerHTML = entries.map(([id, meta]) => {
     meta = meta || {};
     const folder = _folders[meta.folder];
     const isActive = id === activeRunId, isShown = id === currentRunId;
     return `
-      <div onclick="viewRun(${jsArg(id)})" draggable="true" ondragstart="onRunDragStart(event,${jsArg(id)})"
-        title="Klicken: ansehen · Ziehen: in einen Ordner einsortieren"
-        style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-radius:6px;padding:12px 14px;cursor:pointer;
-               border:1px solid ${isShown ? 'var(--accent)' : 'var(--border)'};background:${isShown ? 'rgba(79,195,247,0.08)' : 'var(--surface2)'};">
-        <div style="min-width:0;">
-          <div style="font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;">⠿ ${esc(meta.name || id)}</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:3px;">${meta.created ? new Date(Number(meta.created)).toLocaleDateString('de-DE') : ''}${folder ? ` · 📁 ${esc(folder.name)}` : ''}</div>
+      <div class="run ${isShown ? 'shown' : ''}" onclick="viewRun(${jsArg(id)})" draggable="true" ondragstart="onRunDragStart(event,${jsArg(id)})"
+        title="Klicken: ansehen · Ziehen: in einen Ordner einsortieren">
+        <div>
+          <b class="cut">${esc(meta.name || id)}</b>
+          <small>${[meta.created ? new Date(Number(meta.created)).toLocaleDateString('de-DE') : '', folder ? esc(folder.name) : ''].filter(Boolean).join(' · ')}</small>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-shrink:0;">
-          ${isShown && !isActive ? badge('ANSICHT', 'var(--muted)') : ''}
-          ${isActive ? badge('AKTIV', 'var(--accent3)')
-            : `<button onclick="event.stopPropagation();activateRun(${jsArg(id)})" title="Für alle aktivieren: die Bridges schreiben dann hier hinein"
-                 style="background:none;border:1px solid var(--border);color:var(--text);border-radius:4px;cursor:pointer;font-size:11px;padding:4px 9px;">▶ Aktivieren</button>`}
-          <button onclick="event.stopPropagation();renameRun(${jsArg(id)})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:15px;padding:0 4px;" title="Umbenennen">✏️</button>
-          <button onclick="event.stopPropagation();deleteRun(${jsArg(id)})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:16px;padding:0 4px;" title="Löschen">🗑</button>
-        </div>
+        ${isShown && !isActive ? '<span class="tag">Ansicht</span>' : ''}
+        ${isActive ? '<span class="tag live">Aktiv</span>'
+          : `<button class="btn small" onclick="event.stopPropagation();activateRun(${jsArg(id)})" title="Für alle aktivieren: die Bridges schreiben dann hier hinein">Aktivieren</button>`}
+        <button class="btn icon" onclick="event.stopPropagation();renameRun(${jsArg(id)})" title="Umbenennen">${icon('edit')}</button>
+        <button class="btn icon red" onclick="event.stopPropagation();deleteRun(${jsArg(id)})" title="Löschen">${icon('trash')}</button>
       </div>`;
   }).join('');
 }
@@ -348,13 +365,13 @@ function renderRunList() {
 function renderRunBanner() {
   const el = document.getElementById('run-banner');
   if (!el) return;
-  const btn = (label, fn) => `<button onclick="${fn}" style="background:var(--surface);border:1px solid var(--gold);color:var(--gold);border-radius:4px;padding:4px 10px;cursor:pointer;font-size:12px;">${label}</button>`;
+  const btn = (label, fn) => `<button class="btn small" onclick="${fn}">${label}</button>`;
   let html = '';
   if (_activeLoaded && currentRunId && currentRunId !== activeRunId) {
     html = activeRunId
-      ? `👁 Du siehst einen anderen Run an. Automatik und Live-Daten laufen im aktiven Run „${esc((_runsMeta[activeRunId] || {}).name || activeRunId)}“. `
+      ? `Du siehst einen anderen Run an. Automatik und Live-Daten laufen im aktiven Run „${esc((_runsMeta[activeRunId] || {}).name || activeRunId)}“. `
         + btn('Zum aktiven Run', `viewRun(${jsArg(activeRunId)})`)
-      : '⏸ Gerade ist kein Run aktiv — die Bridges warten. ' + btn('Run wählen', 'showRunOverview()');
+      : 'Gerade ist kein Run aktiv — die Bridges warten. ' + btn('Run wählen', 'showRunOverview()');
   } else if (_activeLoaded && _runsLoaded && !currentRunId) {
     html = 'Noch kein Run vorhanden. ' + btn('Run anlegen', 'showRunOverview()');
   }
@@ -410,11 +427,11 @@ function onRunDragStart(ev, runId) {
 function onFolderDragOver(ev, el) {
   ev.preventDefault();
   ev.dataTransfer.dropEffect = 'move';
-  if (el) { el.style.borderColor = 'var(--accent)'; el.style.background = 'rgba(79,195,247,0.15)'; }
+  if (el) el.classList.add('drop');
 }
 
 function onFolderDragLeave(ev, el) {
-  if (el) { el.style.borderColor = ''; el.style.background = ''; }
+  if (el) el.classList.remove('drop');
   renderFolderBar();
 }
 
@@ -424,7 +441,7 @@ function onFolderDrop(ev, folderId, el) {
   try { runId = ev.dataTransfer.getData('text/plain'); } catch (e) {}
   runId = runId || _folderDragState.runId;
   _folderDragState.runId = null;
-  if (el) { el.style.borderColor = ''; el.style.background = ''; }
+  if (el) el.classList.remove('drop');
   if (!runId || !_runsMeta[runId]) { renderFolderBar(); return; }
   runsRef().child(runId).update({ folder: folderId }).catch(writeFailed);
 }
@@ -436,33 +453,20 @@ function renderFolderBar() {
     ? Object.keys(_runsMeta).length
     : Object.values(_runsMeta).filter(m => m && (m.folder || null) === id).length;
   // id: '__all__' (alle) | null (ohne Ordner) | Ordner-ID. "Alle" ist kein Drop-Ziel.
-  const chip = (id, label, icon) => {
-    const active = _selectedFolder === id;
+  const chip = (id, label) => {
     const isDrop = id !== '__all__';
     const arg = id === '__all__' ? `'__all__'` : (id === null ? 'null' : jsArg(id));
     return `
-      <div onclick="selectFolder(${arg})"
-        ${isDrop ? `ondragover="onFolderDragOver(event,this)" ondragleave="onFolderDragLeave(event,this)" ondrop="onFolderDrop(event,${id === null ? 'null' : jsArg(id)},this)"` : ''}
-        title="${isDrop ? 'Klicken zum Filtern · Run hierher ziehen' : 'Alle Runs zeigen'}"
-        style="display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;user-select:none;
-               border:1px solid ${active ? 'var(--accent)' : 'var(--border)'};
-               background:${active ? 'rgba(79,195,247,0.12)' : 'var(--surface2)'};
-               color:${active ? 'var(--accent)' : 'var(--text)'};
-               padding:5px 10px;border-radius:999px;font-size:12px;transition:border-color .15s,background .15s;">
-        <span>${icon}</span><span>${esc(label)}</span>
-        <span style="color:var(--muted);font-size:10px;">${countIn(id)}</span>
+      <div class="chip ${_selectedFolder === id ? 'on' : ''}" onclick="selectFolder(${arg})"
+        ${isDrop ? `ondragover="onFolderDragOver(event,this)" ondragleave="onFolderDragLeave(event,this)" ondrop="onFolderDrop(event,${arg},this)"` : ''}
+        title="${isDrop ? 'Klicken zum Filtern · Run hierher ziehen' : 'Alle Runs zeigen'}">
+        ${id && isDrop ? icon('folder') : ''}<span>${esc(label)}</span><small>${countIn(id)}</small>
       </div>`;
   };
-  const folderChips = Object.entries(_folders)
-    .sort((a,b) => (a[1].created||0)-(b[1].created||0))
-    .map(([id, f]) => chip(id, f.name || 'Ordner', '📁')).join('');
-  bar.innerHTML =
-    chip('__all__', 'Alle', '🗂') +
-    chip(null, 'Ohne Ordner', '📄') +
-    folderChips +
-    `<div onclick="createFolder()" title="Neuen Ordner anlegen"
-       style="white-space:nowrap;cursor:pointer;user-select:none;border:1px dashed var(--border);
-              color:var(--muted);padding:5px 10px;border-radius:999px;font-size:12px;">+ Ordner</div>`;
+  bar.innerHTML = chip('__all__', 'Alle') + chip(null, 'Ohne Ordner')
+    + Object.entries(_folders).sort((a, b) => (a[1].created || 0) - (b[1].created || 0))
+      .map(([id, f]) => chip(id, f.name || 'Ordner')).join('')
+    + `<div class="chip muted" onclick="createFolder()" title="Neuen Ordner anlegen">${icon('plus')} Neuer Ordner</div>`;
 }
 
 // Panel unter der Leiste: Ordner umbenennen/loeschen, bei Trio/Duo auch Spielernamen.
@@ -473,22 +477,16 @@ function renderFolderSettings() {
   if (!f) { box.innerHTML = ''; return; }
   const fp = f.players || {};
   const inputs = SITE.players.length < 2 ? '' : `
-      <div style="font-size:11px;color:var(--muted);margin:10px 0 8px;">Spielernamen für alle Runs in diesem Ordner (leer = Standard):</div>
+      <div class="label" style="margin:8px 0;">Spielernamen für alle Runs in diesem Ordner (leer = Standard)</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">${SITE.players.map((p, i) => `
-        <div style="display:flex;flex-direction:column;gap:3px;flex:1;min-width:120px;">
-          <label style="font-size:10px;color:var(--muted);">Spieler ${i + 1}</label>
-          <input type="text" value="${esc((fp[p.slot] || {}).label)}" placeholder="Spieler ${i + 1}"
-            onchange="setFolderPlayer(${jsArg(id)},'${p.slot}',this.value)"
-            style="background:var(--surface2);border:1px solid ${p.color}55;color:var(--text);padding:6px 9px;border-radius:4px;font-family:'Exo 2',sans-serif;font-size:12px;width:100%;">
-        </div>`).join('')}</div>`;
+        <input class="field" type="text" value="${esc((fp[p.slot] || {}).label)}" placeholder="Spieler ${i + 1}" aria-label="Name von Spieler ${i + 1}"
+          onchange="setFolderPlayer(${jsArg(id)},'${p.slot}',this.value)" style="flex:1 1 120px;border-color:${p.color}77;">`).join('')}</div>`;
   box.innerHTML = `
-    <div style="border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:14px;background:var(--surface2);">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
-        <div style="font-weight:700;font-size:13px;">📁 ${esc(f.name || 'Ordner')}</div>
-        <div style="display:flex;gap:6px;">
-          <button onclick="renameFolder(${jsArg(id)})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:14px;" title="Ordner umbenennen">✏️</button>
-          <button onclick="deleteFolder(${jsArg(id)})" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:15px;" title="Ordner löschen">🗑</button>
-        </div>
+    <div class="detail-box" style="margin:0 0 14px;">
+      <div style="display:flex;align-items:center;">
+        <b class="cut" style="flex:1;">${esc(f.name || 'Ordner')}</b>
+        <button class="btn icon" onclick="renameFolder(${jsArg(id)})" title="Ordner umbenennen">${icon('edit')}</button>
+        <button class="btn icon red" onclick="deleteFolder(${jsArg(id)})" title="Ordner löschen">${icon('trash')}</button>
       </div>${inputs}
     </div>`;
 }
@@ -520,7 +518,7 @@ function num(v) {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 function cleanMon(m) {
-  for (const k of ['pid', 'species', 'level', 'curHP', 'maxHP', 'item', 'ability', 'box', 'slot', 'otTid']) {
+  for (const k of ['pid', 'species', 'form', 'level', 'curHP', 'maxHP', 'item', 'ability', 'box', 'slot', 'otTid']) {
     if (m[k] != null) m[k] = num(m[k]);
   }
   m.moves = Object.values(m.moves || {}).map(num);
@@ -532,7 +530,16 @@ function cleanLive(at) {
   if (!at || typeof at !== 'object') return null;
   for (const k of ['team', 'box', 'enemyTeam']) at[k] = monList(at[k]);
   at.enemy = monList([at.enemy])[0] || null;
-  for (const k of ['mapHeader', 'badges', 'serverAt', 'updatedAt']) if (at[k] != null) at[k] = num(at[k]);
+  for (const k of ['mapHeader', 'badges', 'bridge', 'serverAt', 'updatedAt']) if (at[k] != null) at[k] = num(at[k]);
+  // Wer steht auf dem Feld? Leere Listen gibt es in der Datenbank nicht; die alte
+  // Bridge kennt das Feld nicht und meldet nur den einen Gegner.
+  at.enemyField = at.bridge >= 3 ? Object.values(at.enemyField || {}).map(num) : at.enemy ? [at.enemy.pid] : [];
+  // Im Kampf zaehlen die KP dort; im Team selbst traegt das Spiel sie erst danach ein.
+  for (const m of at.team) {
+    const hp = num((at.ownHP || {})[m.pid]);
+    if (hp != null) m.curHP = hp;
+  }
+  at.bag = new Map(String(at.bag || '').split(',').map(t => t.split(':').map(num)).filter(([id, n]) => id > 0 && n > 0));
   return at;
 }
 
@@ -592,9 +599,21 @@ function getMapMappings() { return _globalMap.mapIdToRoute || {}; }
 
 function autoMapKey(at) {
   if (!at) return null;
-  if (at.mapHeader != null && at.mapHeader > 0) return String(at.mapHeader);
+  if (at.mapHeader > 0 && at.mapHeader < ZONES.length) return String(at.mapHeader);
   const parts = [at.mapId, at.mapSubId, at.mapDetailId, at.biomePtr].filter(v => v != null);
   return parts.length ? parts.join('_') : null;
+}
+
+// Welche Route ist das? Die eigene Zuordnung geht vor, sonst zaehlt der Ortsname
+// aus dem Spiel. null = keine (ignoriert, oder der Ort steht nicht in der Liste),
+// undefined = Map unbekannt (nur bei uralten Lua-Skripten ohne mapHeader).
+function routeOfMap(key) {
+  const own = getMapMappings()[key];
+  if (own) return own === '__ignore__' ? null : own;
+  const place = ZONES[key];
+  if (place === undefined) return undefined;
+  const name = ROUTE_OF_PLACE[place] || place;
+  return data.routes.some(r => r.name === name && r.method !== 'Starter') ? name : null;
 }
 
 function assignMap(slot) {
@@ -603,6 +622,7 @@ function assignMap(slot) {
   if (!sel || !sel.value || !key) return;
   _globalMap.mapIdToRoute[key] = sel.value;
   db.ref(`${SITE.paths.global}/mapIdToRoute/${key}`).set(sel.value).catch(writeFailed);
+  renderMapMappingsList();
 }
 function deleteMapping(key) {
   if (!key) return;
@@ -622,7 +642,8 @@ function isTrainerBattle(at) {
   return mons.some(m => m && m.otTid && m.otTid !== own);
 }
 
-// Wie viele Begegnungen am Anfang einer Route nicht zaehlen (Chereens Felilou).
+// Wie viele Begegnungen am Anfang einer Route nicht zaehlen (Bells Fang-Demo).
+// Nur fuer alte Bridges: ab 3 erkennt das Lua-Skript die Demo selbst (demo: false).
 const TUTORIAL_SKIP = { 'Route 19': 1 };
 
 // Noch nicht verbuchte wilde Begegnungen eines Spielers.
@@ -636,8 +657,8 @@ function openEncounters(slot) {
   const at = liveOf(slot);
   const out = Object.entries((data[logKey(slot)] || {}).enc || {})
     .filter(([, e]) => e && typeof e === 'object' && e.species)
-    .map(([pid, e]) => ({ slot, logged: true, pid: Number(pid), pid2: e.pid2 || null, species: e.species,
-                          mapKey: e.map ? String(e.map) : null, at: e.at || 0 }));
+    .map(([pid, e]) => ({ slot, logged: true, pid: Number(pid), pid2: e.pid2 || null, species: e.species, demo: e.demo,
+                          mapKey: e.map > 0 && e.map < ZONES.length ? String(e.map) : null, at: e.at || 0 }));
   const en = at && !at.bridge && at.enemy;
   if (en && en.pid && !isTrainerBattle(at)) {
     // Gleiche PID auf anderer Map = Rest des letzten Kampfes im Speicher.
@@ -661,12 +682,12 @@ const _dupeSeen = new Set();
 function bookEncounters({ taken, isDupe, book, after }) {
   const list = SITE.players.flatMap(p => openEncounters(p.slot)).sort((a, b) => a.at - b.at);
   for (const c of list) {
-    const route = c.mapKey && getMapMappings()[c.mapKey];
-    if (!route && c.mapKey) continue;             // Map noch unbekannt: bleibt liegen
+    const route = c.mapKey && routeOfMap(c.mapKey);
+    if (route === undefined) continue;            // Map noch unbekannt: bleibt liegen
     const enc = route && data.encounters.find(e => e.route === route);
     const upd = {};
     if (enc && !taken(enc, c.slot)) {
-      const skip = TUTORIAL_SKIP[route] || 0;
+      const skip = c.demo === false ? 0 : TUTORIAL_SKIP[route] || 0;
       const skipped = skip ? tutorialSkips(c.slot, route) : [];
       if (skipped.includes(c.pid)) { /* dieser Kampf ist schon uebersprungen */ }
       else if (skipped.length < skip) {
@@ -793,17 +814,19 @@ function liveAgeSeconds(at) {
 function liveAgeLabel(at) {
   const age = liveAgeSeconds(at);
   if (age == null) return '–';
-  if (age < 10)  return '<span style="color:#a5d6a7;">live</span>';
-  if (age < 60)  return `${age}s alt`;
-  if (age < 600) return `<span style="color:#ffd54f;">${age}s alt</span>`;
-  return `<span style="color:#ef5350;">offline (${age < 7200 ? Math.round(age / 60) + ' min' : age < 172800 ? Math.round(age / 3600) + ' h' : Math.round(age / 86400) + ' Tage'})</span>`;
+  const tag = (kind, text) => `<span class="age ${kind}">${text}</span>`;
+  if (age < 10)  return tag('live', 'live');
+  if (age < 600) return tag(age < 60 ? '' : 'old', `vor ${age < 60 ? age + ' s' : Math.round(age / 60) + ' min'}`);
+  return tag('off', `offline (${age < 7200 ? Math.round(age / 60) + ' min' : age < 172800 ? Math.round(age / 3600) + ' h' : Math.round(age / 86400) + ' Tage'})`);
 }
 
-// "live" / "12s alt" laeuft weiter, auch wenn nichts Neues ankommt.
+// "live" / "vor 12 s" laeuft weiter, auch wenn nichts Neues ankommt.
 function ageTag(slot) { return `<span data-age="${slot}">${liveAgeLabel(liveOf(slot))}</span>`; }
 function refreshAges() {
   document.querySelectorAll('[data-age]').forEach(el => { el.innerHTML = liveAgeLabel(liveOf(el.dataset.age)); });
+  refreshPiEnemy();                                // bricht die Verbindung ab, verschwindet der Gegner
 }
+function isOffline(at) { return liveAgeSeconds(at) >= 600; }
 
 // Bereich neu bauen — nur wenn sich etwas geaendert hat: Live-Daten kommen jede
 // Sekunde. Eine noch nicht bestaetigte Routen-Auswahl bleibt erhalten.
@@ -820,18 +843,20 @@ function rebuild(box, html) {
 
 function renderRoutes() {
   rebuild(document.getElementById('route-body'), data.routes.map((r, i) => `
-    <tr>
-      <td class="route-name">${esc(r.name)}</td>
-      <td style="color:var(--muted);font-size:12px;">${esc(r.type)}</td>
-      <td style="color:var(--muted);font-size:12px;">${esc(r.method)}</td>
-      <td>
-        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-          <input type="checkbox" ${r.done ? 'checked' : ''} onchange="toggleRoute(${i})" style="accent-color:var(--accent3);width:16px;height:16px;">
-          <span style="font-size:12px;color:${r.done ? 'var(--accent3)' : 'var(--muted)'};">${r.done ? 'Erledigt' : 'Offen'}</span>
-        </label>
-      </td>
-      <td><input type="text" value="${esc(r.note)}" placeholder="Notiz..." oninput="updateRoute(${i},this.value)" style="background:transparent;border:none;color:var(--text);font-family:'Exo 2',sans-serif;font-size:13px;width:100%;"></td>
+    <tr class="route ${r.done ? 'ok' : ''}">
+      <td class="place">${esc(r.name)}</td>
+      <td class="kind muted">${esc(r.type)}</td>
+      <td class="muted">${esc(r.method)}</td>
+      <td><label class="done"><input type="checkbox" ${r.done ? 'checked' : ''} onchange="toggleRoute(${i})">${r.done ? 'Erledigt' : 'Offen'}</label></td>
+      <td><input type="text" value="${esc(r.note)}" placeholder="Notiz…" aria-label="Notiz" oninput="updateRoute(${i},this.value)"></td>
     </tr>`).join(''));
+}
+
+function statusSelect(i, status) {
+  return `<select aria-label="Status" onchange="setEncounterStatus(${i}, this.value);this.blur()">
+    <option value="caught" ${status === 'caught' ? 'selected' : ''}>Gefangen</option>
+    <option value="uncaught" ${status === 'caught' ? '' : 'selected'}>Nicht gefangen</option>
+  </select>`;
 }
 
 // Treffer der Encounter-Suche kurz hervorheben und zum ersten springen
@@ -845,42 +870,28 @@ function highlightEncounters(hits, name) {
 }
 
 function renderGyms() {
-  rebuild(document.getElementById('gym-grid'), GYMS.map((g, i) => `
-    <div class="gym-card">
-      <div class="gym-number">${g.label || ('GYM ' + g.num)}</div>
+  const next = GYMS.findIndex((g, i) => !data.gymState[i]);
+  document.getElementById('next-cap').innerHTML = next < 0 ? ''
+    : `${icon('medal')}<span>${esc(GYMS[next].leader || GYMS[next].name)} <b>Lv. ${GYMS[next].lvl}</b></span>`;
+  rebuild(document.getElementById('gym-grid'), GYMS.map((g, i) => {
+    const type = Object.keys(TYPE_DE).find(t => TYPE_DE[t] === g.type), done = data.gymState[i];
+    return `
+    <div class="gym-card ${done ? 'done' : ''} ${i === next ? 'next' : ''}" style="--c:${TYPE_COLORS[type] || 'var(--gold)'};">
+      <div class="muted">${g.badge ? `Gym ${g.num} · ${g.badge}` : 'Endspiel'}</div>
       <div class="gym-name">${g.name}</div>
-      ${(g.leader || g.type) ? `<div class="gym-leader">${[g.leader, g.type].filter(Boolean).join(' · ')}</div>` : ''}
-      <div class="gym-lvlcap">Lv. ${g.lvl}</div>
-      ${g.badge ? `<div class="gym-badge">${g.badge}</div>` : ''}
-      <div class="gym-check">
-        <input type="checkbox" id="gym-${i}" ${data.gymState[i] ? 'checked' : ''} onchange="toggleGym(${i})">
-        <label for="gym-${i}">✓ Besiegt</label>
-      </div>
-    </div>`).join(''));
-}
-
-// Auswahl "welche Route ist das?" fuer eine noch unbekannte Map
-function mapBanner(slot, mapKey) {
-  return `
-    <div style="background:rgba(255,213,79,0.08);border:1px solid rgba(255,213,79,0.4);border-radius:5px;padding:8px;font-size:11px;">
-      <div style="margin-bottom:5px;">🗺️ Map <strong>${esc(mapKey)}</strong> unbekannt</div>
-      <div style="display:flex;gap:4px;">
-        <select id="live-route-${slot}" style="flex:1;min-width:100px;background:var(--surface2);border:1px solid var(--border);color:var(--text);padding:3px 6px;border-radius:3px;font-family:'Exo 2',sans-serif;font-size:11px;">
-          <option value="">– Route wählen –</option>
-          <option value="__ignore__">(ignorieren)</option>
-          ${data.routes.map(r => `<option value="${esc(r.name)}">${esc(r.name)}</option>`).join('')}
-        </select>
-        <button onclick="assignMap('${slot}')" style="background:var(--accent);border:none;color:var(--bg);padding:3px 8px;border-radius:3px;font-size:11px;font-weight:700;cursor:pointer;">OK</button>
-      </div>
+      <div class="muted">${[g.leader, g.type].filter(Boolean).join(' · ') || '&nbsp;'}</div>
+      <div class="gym-lvl">Lv. ${g.lvl}</div>
+      <label><input type="checkbox" ${done ? 'checked' : ''} onchange="toggleGym(${i})">Besiegt</label>
     </div>`;
+  }).join(''));
 }
 
+// Wo steht der Spieler? Zaehlt die Map als andere Route, steht die dabei.
 function mapLabel(at) {
-  const key = autoMapKey(at), route = key && getMapMappings()[key];
-  if (!key) return '–';
-  if (!route) return esc(key);
-  return route === '__ignore__' ? `${esc(key)} <span style="color:var(--muted);">· ignoriert</span>`
-    : `${esc(key)} · <span style="color:var(--accent3);">${esc(route)}</span>`;
+  const key = autoMapKey(at), route = key && routeOfMap(key), place = key && (ZONES[key] || (route === undefined && `Map ${key}`));
+  if (!place) return '–';
+  const same = !route || route === place || route === ROUTE_OF_PLACE[place];
+  return `<b style="color:var(--text);">${esc(place)}</b>${same ? '' : ` · zählt als ${esc(route)}`}`;
 }
 
 function showMapMappings() {
@@ -890,31 +901,34 @@ function showMapMappings() {
 function hideMapMappings() {
   document.getElementById('mapmap-modal').style.display = 'none';
 }
+// Oben die Maps, auf denen gerade jemand steht — aendern geht nur dort, denn die
+// Nummer einer anderen Map kennt niemand auswendig. Darunter die eigenen Zuordnungen.
 function renderMapMappingsList() {
-  const list = document.getElementById('mapmap-list');
-  if (!list) return;
-  const entries = Object.entries(getMapMappings());
-  if (!entries.length) {
-    list.innerHTML = '<div style="color:var(--muted);text-align:center;padding:20px;font-size:13px;">Noch keine Zuordnungen vorhanden.</div>';
-    return;
-  }
-  const here = {};                                 // mapKey -> wer gerade dort ist
-  getPlayers().forEach(p => {
-    const k = autoMapKey(liveOf(p.slot));
-    if (k) (here[k] = here[k] || []).push(p.label);
-  });
-  entries.sort((a, b) => (here[a[0]] ? 0 : 1) - (here[b[0]] ? 0 : 1) || String(a[1]).localeCompare(String(b[1])));
-  list.innerHTML = entries.map(([key, route]) => {
-    const who = here[key], ignored = route === '__ignore__';
+  const own = getMapMappings(), text = r => r === '__ignore__' ? '<span class="muted">(ignoriert)</span>' : esc(r);
+  const here = getPlayers().map(p => ({ ...p, key: autoMapKey(liveOf(p.slot)) })).filter(p => p.key).map(p => {
+    const now = own[p.key] || routeOfMap(p.key) || '__ignore__';
     return `
-      <div style="display:flex;justify-content:space-between;align-items:center;background:var(--surface2);border:1px solid ${who ? 'var(--accent)' : 'var(--border)'};border-radius:6px;padding:10px 12px;">
-        <div style="min-width:0;flex:1;margin-right:10px;">
-          <div style="font-family:'Press Start 2P',monospace;font-size:8px;color:var(--muted);letter-spacing:1px;margin-bottom:3px;">${who ? '★ ' + esc(who.join(' + ')) + ' · ' : ''}${esc(key)}</div>
-          <div style="font-size:13px;color:${ignored ? 'var(--muted)' : who ? 'var(--accent)' : 'var(--text)'};${ignored ? 'font-style:italic;' : 'font-weight:600;'}">${ignored ? '(ignoriert)' : esc(route)}</div>
-        </div>
-        <button onclick="deleteMapping(${jsArg(key)})" style="background:none;border:1px solid var(--dead);color:var(--dead);padding:4px 12px;border-radius:4px;font-size:11px;cursor:pointer;flex-shrink:0;">Löschen</button>
+      <div class="run" style="cursor:default;border-color:${p.color};">
+        <div><b class="cut">${esc(ZONES[p.key] || 'Unbekannter Ort')}</b>
+          <small>${SITE.players.length > 1 ? esc(p.label) + ' · ' : ''}Map ${esc(p.key)} · zählt als</small>
+          <div style="display:flex;gap:6px;margin-top:6px;">
+            <select id="live-route-${p.slot}" class="field" aria-label="Route" style="flex:1;">
+              <option value="__ignore__">keine Route (Begegnungen ignorieren)</option>
+              ${data.routes.map(r => `<option value="${esc(r.name)}" ${r.name === now ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+            </select>
+            <button class="btn-primary" onclick="assignMap('${p.slot}')">Ändern</button>
+          </div></div>
       </div>`;
   }).join('');
+  const list = Object.entries(own).sort((a, b) => String(a[1]).localeCompare(String(b[1]))).map(([key, route]) => `
+      <div class="run" style="cursor:default;">
+        <div><b class="cut">${text(route)}</b><small>Map ${esc(key)}${ZONES[key] ? ' · ' + esc(ZONES[key]) : ''}</small></div>
+        <button class="btn icon red" onclick="deleteMapping(${jsArg(key)})" title="Zuordnung löschen — dann gilt wieder der Ort aus dem Spiel">${icon('trash')}</button>
+      </div>`).join('');
+  document.getElementById('mapmap-list').innerHTML = `
+    <p class="muted">Welche Route es ist, erkennt der Tracker am Ort im Spiel. Hier lässt sich das ändern.</p>
+    ${here || '<div class="empty">Gerade ist niemand im Spiel.</div>'}
+    ${list ? `<div class="head" style="margin:10px 0 0;">Von Hand zugeordnet</div>${list}` : ''}`;
 }
 
 // ── Welche vier Attacken hat ein Pokémon auf diesem Level wirklich? ──
@@ -950,54 +964,4 @@ function simulateMoveset(moves, level) {
     });
   });
   return { held, heldSet: new Set(held), uncertainLevels };
-}
-
-// ── Starter dieses Runs ──
-// Die drei zur Wahl stehenden Starter stammen aus der Randomizer-Logdatei und
-// werden vom Starter-Programm hochgeladen — als NAMEN, nicht als Nummern.
-// Aufgeloest wird hier, wo die Namenstabelle ohnehin liegt; so gibt es keine
-// zweite Liste, die auseinanderlaufen koennte.
-//
-// `sets` ist eine Liste von { label, names }. Jeder Eintrag mit Namen wird als
-// eigene Reihe gezeigt — jeder Spieler hat seine eigene randomisierte ROM und
-// damit eigene Starter. Ohne `label` (Solo) entfaellt die Beschriftung.
-// Bewusst NICHT zusammenfassen, wenn zwei zufaellig gleich sind: sonst saehe
-// eine einzelne, noch nicht vollstaendige Reihe wie "die" Starter des Runs aus.
-function renderStarterBox(boxId, sets, nameToId, spriteUrlFn, onClick) {
-  const box = typeof document !== 'undefined' && document.getElementById(boxId);
-  if (!box) return;
-  const rows = (sets || []).filter(s => Array.isArray(s.names) && s.names.length);
-  if (!rows.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
-
-  const chip = (name, i) => {
-    const id = nameToId[name];
-    const img = id
-      ? `<img src="${spriteUrlFn(id)}" alt="" style="width:56px;height:56px;image-rendering:pixelated;">`
-      : `<span style="font-size:26px;color:var(--muted);">?</span>`;
-    const click = id ? ` onclick="${onClick}(${id},${jsArg(name)})"` : '';
-    return `
-      <div${click} title="${esc(name)}${id ? ' — anklicken für Details' : ' (unbekannter Name)'}"
-        style="display:flex;flex-direction:column;align-items:center;gap:2px;min-width:74px;padding:8px 6px;
-               background:var(--surface2);border:1px solid var(--border);border-radius:8px;
-               ${id ? 'cursor:pointer;' : ''}transition:border-color .15s,transform .12s;"
-        ${id ? `onmouseover="this.style.borderColor='var(--accent)';this.style.transform='translateY(-2px)';"
-               onmouseout="this.style.borderColor='var(--border)';this.style.transform='';"` : ''}>
-        <div style="font-family:'Press Start 2P',monospace;font-size:8px;color:var(--muted);">${i + 1}</div>
-        ${img}
-        <div style="font-size:11px;font-weight:700;text-align:center;">${esc(name)}</div>
-      </div>`;
-  };
-
-  box.innerHTML = `
-    <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px 14px;">
-      <div style="font-family:'Press Start 2P',monospace;font-size:9px;color:var(--muted);letter-spacing:1px;margin-bottom:10px;">
-        STARTER DIESES RUNS
-      </div>
-      ${rows.map(r => `
-        ${r.label ? `<div style="font-size:11px;color:var(--muted);margin:6px 0 4px;">${esc(r.label)}</div>` : ''}
-        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-          ${r.names.map(chip).join('')}
-        </div>`).join('')}
-    </div>`;
-  box.style.display = 'block';
 }

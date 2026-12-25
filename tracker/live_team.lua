@@ -34,8 +34,25 @@ local BOX_SLOTS    = 30
 -- DE-Offset = US - 0x100 (gleich wie Party-Block).
 local MAP_HEADER_PARENT = 0x246748   -- US: 0x246848
 local MAP_HEADER_CHILD  = 0x246760   -- US: 0x246860
-local ENEMY_BASE      = 0x0258774   -- Gegner-Team (Wild + Trainer), 6 Slots à 220 B
-local ENEMY_SLOTS     = 6
+-- ── Kampf ──
+-- Je Seite führt das Spiel eine Liste: sechs Zeiger auf Kampf-Pokémon (wer vorne
+-- steht, zuerst) und dahinter ihre Anzahl. Seite 0 = Spieler, 1 = Gegner,
+-- 2 = Partner, 3 = zweiter Gegner. Jedes Kampf-Pokémon zeigt auf seinen Platz im
+-- Team und führt die KP live mit.
+-- Am laufenden Spiel geprüft: Einzel-, Doppel-, Dreier- und Reihumkampf, wild,
+-- Trainer, Wechsel auf beiden Seiten, Bells Fang-Demo.
+local BATTLE_SIDES    = 0x2572AC
+local BATTLE_SIDE     = 0x1C        -- Abstand zwischen zwei Seiten
+local BATTLE_KIND     = 0x294CA4    -- 0 Einzel, 1 Doppel, 2 Dreier, 3 Reihum
+local BATTLE_TRAINER  = 0x257232    -- Nummer des Trainers, 0 = wildes Pokémon
+local ON_FIELD        = { [0] = 1, 2, 3, 3 }   -- so viele stehen je Kampfart vorne
+-- ── Beutel und Merker ──
+-- Fächer: je Platz u16 Item-Nummer + u16 Anzahl. Merker: ein Bit je Ereignis,
+-- darunter jedes herumliegende und versteckte Item ("schon eingesammelt").
+local BAG_POCKETS     = { { 0x21D924, 310 }, { 0x21DDFC, 83 }, { 0x21DF48, 109 },   -- Items, Basis, TM/VM
+                          { 0x21E0FC, 48 }, { 0x21E1BC, 64 } }                      -- Medizin, Beeren
+local EVENT_FLAGS     = 0x225782
+local EVENT_BYTES     = 0x180
 local BADGE_ADDR      = 0x226628    -- Orden-Bitfeld (u8) — identifiziert via find_badges.lua
                                     -- 0 → 1 (1. Orden) → 3 (2. Orden) → 7 (3.) → 15 (4.) → ...
                                     -- Wird als state.badges (Bit N = Orden N+1) gesendet
@@ -194,6 +211,7 @@ local function decryptAt(base)
     words[bB*16], words[bB*16 + 1],
     words[bB*16 + 2], words[bB*16 + 3],
   }
+  local form = (words[bB*16 + 12] & 0xFF) >> 3   -- 0 = Standardform (z. B. Rotom: 2 = Wasch)
 
   local nick = ""
   for i = 0, 10 do
@@ -204,7 +222,8 @@ local function decryptAt(base)
 
   return {
     pid = pid,
-    species = species, item = item, exp = exp, ability = ability,
+    species = species, form = form > 0 and form or nil,
+    item = item, exp = exp, ability = ability,
     otTid = otTid, otSid = otSid,
     moves = moves, nick = nick, level = levelFromExp(species, exp),
   }
@@ -296,47 +315,35 @@ local function toJson(v)
   return "null"
 end
 
-local lastTeamCount   = 0
-local lastHPSrc       = nil
-local lastBoxCount    = 0
-local lastEnemyCount  = 0
-local lastBattleType  = nil
 local lastWriteOk     = false
 
-local function readEnemyTeam()
-  local t = {}
-  for slot = 0, ENEMY_SLOTS - 1 do
-    local m = decryptFull(ENEMY_BASE + slot * MON_SIZE)
-    if m then
-      m.slot = slot + 1
-      t[#t + 1] = m
-    end
-  end
-  return t
+-- Zeiger in den Hauptspeicher als Adresse in "Main RAM"; nil, wenn es keiner ist
+local function readPtr(addr)
+  local p = memory.read_u32_le(addr) - 0x02000000
+  if p > 0 and p < 0x3FFC00 and p % 4 == 0 then return p end
 end
 
--- ── Aktiver Gegner: PID der vorne stehenden Position ──
--- Feld `enemyBattleMonPID` (Konzept aus dem NDS-Ironmon-Tracker, Brian0255):
--- eine FESTE Adresse in Gen 5, die die PID des gerade vorne stehenden Gegners
--- hält und bei Wechsel/Faint mitzieht.
--- DE-Schwarz2-Adresse via Live-Diagnose eindeutig ermittelt: 0x2967D4 (sprang
--- beim Gegner-Wechsel exakt auf das reingewechselte Mon; die naive US-0x100-
--- Rechnung 0x296830 traf dagegen den Lead/Slot 1 und blieb stehen).
---
--- Exakt gelesen, KEIN Fenster-Scan und KEIN Adress-Cache: ein Fenster/Cache
--- klammert sich sonst an die Lead-Adresse (Slot 1) und folgt dem Wechsel nie
--- (genau der frühere Bug). Gegen die Trupp-PIDs validiert (32-bit → keine
--- Fehltreffer). Kein Treffer (z.B. Kampf-Intro, bevor die Position gefüllt ist)
--- -> nil -> Fallback Slot 1 (= der Lead, dann ohnehin korrekt).
-local ENEMY_ACTIVE_PID_DE = 0x2967D4   -- DE Schwarz 2, per Diagnose bestätigt
-
-local function activeEnemyPid(et)
-  local pid = memory.read_u32_le(ENEMY_ACTIVE_PID_DE)
-  if pid == 0 then return nil end
-  for _, m in ipairs(et) do
-    if m.pid == pid then return pid end
+-- Alle Pokémon einer Seite, wer vorne steht zuerst. nil: diese Seite gibt es
+-- nicht oder es läuft gar kein Kampf (dann steht hier irgendetwas anderes).
+local function readSide(side)
+  local base = BATTLE_SIDES + side * BATTLE_SIDE
+  local count = memory.read_u32_le(base + 0x18)
+  if count < 1 or count > 6 then return nil end
+  local list = {}
+  for i = 0, count - 1 do
+    local mon = readPtr(base + i * 4)
+    local src = mon and readPtr(mon)
+    if not src then return nil end
+    local b = {
+      src = src, pid = memory.read_u32_le(src),
+      species = memory.read_u16_le(mon + 0x0C), level = memory.read_u8(mon + 0x18),
+      maxHP = memory.read_u16_le(mon + 0x0E), curHP = memory.read_u16_le(mon + 0x10),
+    }
+    if b.pid == 0 or b.species < 1 or b.species > 649 or b.level < 1 or b.level > 100
+       or b.maxHP < 1 or b.maxHP > 999 or b.curHP > b.maxHP then return nil end
+    list[#list + 1] = b
   end
-  return nil
+  return list
 end
 
 -- ── Caches (FrameCounter-Muster, vgl. NDS-Ironmon-Tracker) ──
@@ -348,64 +355,99 @@ local cBox         = {}
 local cEnemyTeam   = {}
 local cEnemy       = nil
 local cBattleType  = nil
-local cHP          = {}     -- slot(0..2) -> Mon-Tabelle fürs HP-HUD
+local cBattleKind  = nil
+local cField       = nil    -- PIDs der Gegner, die gerade vorne stehen
+local cOwnHP       = nil    -- PID -> KP im laufenden Kampf
+local cBag         = nil    -- "Item:Anzahl,Item:Anzahl,..."
 
--- Party (6 Slots) lesen + HP der ersten 3 fürs HUD cachen
+-- Party (6 Slots) lesen. Rechnet das Spiel gerade selbst an einem Pokémon, passt
+-- dessen Prüfsumme kurz nicht: dann gilt der letzte Stand weiter.
+local teamSlots = {}
 local function refreshTeam()
-  local team, hp = {}, {}
+  local team = {}
   for slot = 0, 5 do
-    local m = decryptMon(slot)
-    if m then
-      team[#team + 1] = m
-      if slot <= 2 and m.curHP then hp[slot] = m end
-    end
+    local m, old = decryptMon(slot), teamSlots[slot]
+    if not m and old and old.pid == memory.read_u32_le(PARTY_BASE + slot * MON_SIZE) then m = old end
+    teamSlots[slot] = m
+    team[#team + 1] = m
   end
-  cTeam, cHP = team, hp
-  lastTeamCount = #team
+  cTeam = team
 end
 
--- Gegner-Team lesen + Kampf-Typ ableiten
+-- Laufenden Kampf lesen: Gegner, wer vorne steht, Kampf-Typ, eigene KP
+local battleTicks, seenFoes = 0, {}
 local function refreshEnemy()
-  -- Kampf-Erkennung über ENEMY_BASE (das Gegner-Team) — dieselbe zuverlässige
-  -- Adressierung wie Party/Map; wird vom Spiel nach Kampfende geleert
-  -- (live verifiziert).
-  local et = readEnemyTeam()
-  if #et == 0 then
-    -- Kein gültig dekodierbares Gegner-Mon -> kein Kampf.
-    cEnemyTeam, cEnemy = {}, nil
-    cBattleType, lastBattleType = nil, nil
-    lastEnemyCount = 0
+  local own, foes = readSide(0), readSide(1)
+  if not own or not foes then
+    cEnemyTeam, cEnemy, cField, cOwnHP, cBattleType, cBattleKind = {}, nil, nil, nil, nil, nil
+    battleTicks, seenFoes = 0, {}
     return
   end
-  cEnemyTeam = et
-  -- Aktiver Gegner: PID der vorne stehenden Position -> passenden ENEMY_BASE-
-  -- Slot liefern (folgt Wechsel/Faint). Kein Treffer -> Slot 1 als Fallback.
-  cEnemy = et[1]
-  local apid = activeEnemyPid(et)
-  if apid then
-    for _, m in ipairs(et) do
-      if m.pid == apid then cEnemy = m; break end
+  -- In den ersten Frames fehlen Trainer-Nummer und Kampfart noch
+  battleTicks = battleTicks + 1
+  if battleTicks < 2 then return end
+
+  cBattleKind = memory.read_u8(BATTLE_KIND)
+  local foes2 = readSide(3)                       -- zwei Trainer: je einer vorne
+  local front = foes2 and 1 or ON_FIELD[cBattleKind] or 1
+  local all, field, first = {}, {}, nil
+  for _, side in ipairs({ foes, foes2 }) do
+    for i, b in ipairs(side) do
+      all[#all + 1] = b
+      if i <= front and b.curHP > 0 then field[#field + 1] = b.pid; first = first or b end
     end
   end
-  -- Kampf-Typ über OT-IDs statt Slot-Anzahl: BW2 hat Doppel-WILD-Kämpfe
-  -- (dunkles Gras) mit 2 Gegnern. Wilde haben OT-ID 0 (wird erst beim Fang
-  -- gesetzt); Trainer-Mons tragen die ID ihres Trainers. Sicherheitsnetz:
-  -- OT-ID == eigene Spieler-TID zählt ebenfalls als wild.
-  local playerTid = (cTeam[1] and cTeam[1].otTid) or nil
-  local bt = "wild"
-  for _, m in ipairs(et) do
-    local ot = m.otTid or 0
-    if ot ~= 0 and ot ~= playerTid then bt = "trainer"; break end
+  first = first or foes[1]                        -- besiegt, der nächste kommt gleich
+  -- Die Liste oben ordnet sich bei jedem Wechsel um; gezeigt wird die feste
+  -- Reihenfolge des Trainers.
+  table.sort(all, function(a, b) return a.src < b.src end)
+
+  local team, foreign = {}, false
+  local myTid = cTeam[1] and cTeam[1].otTid
+  for i, b in ipairs(all) do
+    local m = decryptFull(b.src) or seenFoes[b.pid] or { pid = b.pid, species = b.species, moves = {} }
+    seenFoes[b.pid] = m
+    m.slot, m.level, m.curHP, m.maxHP = i, b.level, b.curHP, b.maxHP
+    if (m.otTid or 0) ~= 0 and m.otTid ~= myTid then foreign = true end
+    team[i] = m
+    if b == first then cEnemy = m end
   end
-  cBattleType    = bt
-  lastEnemyCount = #et
-  lastBattleType = bt
+  cEnemyTeam, cField = team, field
+
+  -- Kämpft da überhaupt mein Team? In Bells Fang-Demo auf Route 19 nicht.
+  local mine, hp = false, {}
+  for _, b in ipairs(own) do
+    hp[tostring(b.pid)] = b.curHP
+    for _, m in ipairs(cTeam) do mine = mine or m.pid == b.pid end
+  end
+  cOwnHP = mine and hp or nil
+  cBattleType = not mine and "demo"
+    or (memory.read_u16_le(BATTLE_TRAINER) ~= 0 or foreign) and "trainer" or "wild"
+end
+
+-- Beutel: alle Fächer als eine Zeichenkette. nil, wenn dort etwas Unmögliches
+-- steht (Spielstand noch nicht geladen).
+local function refreshBag()
+  local parts = {}
+  for _, pocket in ipairs(BAG_POCKETS) do
+    for i = 0, pocket[2] - 1 do
+      local id = memory.read_u16_le(pocket[1] + i * 4)
+      if id > 638 then cBag = nil; return end
+      if id > 0 then parts[#parts + 1] = id .. ":" .. memory.read_u16_le(pocket[1] + i * 4 + 2) end
+    end
+  end
+  cBag = table.concat(parts, ",")
+end
+
+local function readFlags()
+  local hex = {}
+  for i = 0, EVENT_BYTES - 1 do hex[#hex + 1] = string.format("%02x", memory.read_u8(EVENT_FLAGS + i)) end
+  return table.concat(hex)
 end
 
 -- PC-Box (720 Slots) — teuerster Scan, läuft deshalb am seltensten
 local function refreshBox()
   cBox = readPcBox()
-  lastBoxCount = #cBox
 end
 
 local function writeState()
@@ -421,9 +463,14 @@ local function writeState()
     box         = cBox,
     enemy       = cEnemy,
     enemyTeam   = cEnemyTeam,
-    battleType  = cBattleType,
+    enemyField  = cField,
+    ownHP       = cOwnHP,
+    battleType  = cBattleType,       -- "wild", "trainer" oder "demo"
+    battleKind  = cBattleKind,
     -- Ohne Team ist kein Spielstand geladen; dann steht hier nur Muell.
     badges      = #cTeam > 0 and memory.read_u8(BADGE_ADDR) or nil,
+    bag         = #cTeam > 0 and cBag or nil,
+    flags       = #cTeam > 0 and readFlags() or nil,
     teamCount   = #cTeam,
     boxCount    = #cBox,
     updatedAt   = os.time() * 1000,
@@ -471,10 +518,11 @@ while true do
 
     -- Teure Reads gedrosselt (FrameCounter-Muster), Phasen versetzt damit
     -- nicht mehrere schwere Reads im selben Frame zusammenfallen:
-    if frame % 20  ==  2 then refreshTeam()  end   -- Party + HP-HUD  (~3×/s)
-    if frame % 20  == 12 then refreshEnemy() end   -- Gegner-Team     (~3×/s)
+    if frame % 20  ==  2 then refreshTeam()  end   -- Party           (~3×/s)
+    if frame % 20  == 12 then refreshEnemy() end   -- Kampf           (~3×/s)
     if frame % 20  ==  7 then applyRareCandyCheat() end
     if frame % 300 ==  5 then refreshBox()   end   -- PC-Box (teuer)  (~1/5s)
+    if frame % 120 == 15 then refreshBag()   end   -- Beutel          (~1/2s)
     if frame % 60  == 20 then writeState()   end   -- Datei schreiben (~1/s)
 
     -- Anzeige bewusst minimal: nur der Aktiv-Status (Details stehen auf der

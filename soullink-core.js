@@ -10,6 +10,11 @@
 
 const SLOTS = SITE.players.map(p => p.slot);
 
+document.body.insertAdjacentHTML('beforeend', modal('graveyard-modal', 'Friedhof', '<div id="graveyard-list" class="stack"></div>', 680)
+  + modal('manual-link-modal', 'Manueller Link', `
+    <p class="muted" style="margin-bottom:14px;">Wähle pro Spieler ein Pokémon aus Team oder Box und, wenn du magst, eine Route.</p>
+    <div id="manual-link-body"></div>`, 760));
+
 function emptyEncounter(route) { return { route, status: 'uncaught', note: '' }; }
 
 function normalizeSite(d) {
@@ -46,14 +51,8 @@ function renamePlayer(slot) {
 function renderHeader() {
   const players = getPlayers();
   document.getElementById('header-players').innerHTML = players.map(p => `
-    <div style="text-align:center;">
-      <div onclick="renamePlayer('${p.slot}')" title="Klick zum Umbenennen"
-        style="font-size:9px;font-family:'Press Start 2P',monospace;color:${p.color};letter-spacing:1px;margin-bottom:4px;cursor:pointer;">${esc(p.label)}</div>
-      <div style="display:flex;align-items:center;justify-content:center;gap:5px;" title="Tode, die ${esc(p.label)} ausgelöst hat">
-        <span style="font-size:13px;">💀</span>
-        <span style="font-family:'Press Start 2P',monospace;font-size:16px;color:${p.color};text-shadow:0 0 10px ${p.color}66;">${data.links.filter(l => l.killer === p.slot).length}</span>
-      </div>
-    </div>`).join('');
+    <button class="death" onclick="renamePlayer('${p.slot}')" style="--c:${p.color};"
+      title="Tode, die ${esc(p.label)} ausgelöst hat · Klick zum Umbenennen"><span class="cut">${esc(p.label)}</span>${icon('skull')} ${data.links.filter(l => l.killer === p.slot).length}</button>`).join('');
   document.getElementById('encounter-head').innerHTML = `<th>Route / Ort</th>${
     players.map(p => `<th style="color:${p.color};">${esc(p.label)}</th>`).join('')}<th>Status</th><th>Notiz</th>`;
   document.getElementById('run-subtitle').textContent = (_runsMeta[currentRunId] || {}).name
@@ -165,7 +164,7 @@ function persistNicknames() {
 }
 
 // ══ LINKS ══
-function startersChosen() { return data.links.length > 0; }
+function starterChosen(slot) { return data.links.some(l => l[slot + '_id']); }
 
 // Neuen Link vormerken. Jeder Link hat einen eigenen Schluessel; frueher war es
 // die Position in der Liste, und zwei Spieler konnten sich ueberschreiben.
@@ -264,34 +263,29 @@ function showLinkMon(key, slot) {
 
 function linkRow(link, nr) {
   const dead = SLOTS.every(s => link.dead[s]), key = jsArg(link._k);
-  const button = 'background:transparent;border:1px solid var(--border);height:24px;min-width:24px;border-radius:4px;cursor:pointer;font-size:12px;';
   return `
-    <div style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:8px 10px;${dead ? 'opacity:0.55;' : ''}">
-      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
-        <div style="font-family:'Press Start 2P',monospace;font-size:9px;color:var(--muted);letter-spacing:1px;flex-shrink:0;">#${nr}${dead ? ' 💀' : ''}</div>
-        <div class="cut" style="font-size:11px;color:var(--accent3);flex:1;">${link.route ? '📍 ' + esc(link.route) : ''}</div>
-        ${dead ? `<button onclick="reviveLink(${key})" title="Tot-Markierung entfernen (Fehleingabe)" style="${button}color:var(--accent3);">↺</button>`
-               : `<button onclick="markLinkDead(${key})" title="Von Hand als gefallen markieren (z.B. Spieler ohne Tracker)" style="${button}">💀</button>`}
-        <button onclick="deleteLink(${key})" title="Diesen Soullink löschen" style="${button}color:var(--dead);font-weight:700;">×</button>
+    <div class="link ${dead ? 'dead' : ''}">
+      <div class="link-top">
+        <span class="cut"><span class="muted">${nr}.</span> ${esc(link.route || 'Ohne Route')}</span>
+        ${dead ? `<button class="btn icon" onclick="reviveLink(${key})" title="Tot-Markierung entfernen (Fehleingabe)">${icon('undo')}</button>`
+               : `<button class="btn icon" onclick="markLinkDead(${key})" title="Von Hand als gefallen markieren (z.B. Spieler ohne Tracker)">${icon('skull')}</button>`}
+        <button class="btn icon red" onclick="deleteLink(${key})" title="Diesen Soullink löschen">${icon('trash')}</button>
       </div>
-      <div style="display:flex;flex-direction:column;gap:3px;">${getPlayers().map(p => linkMon(link, p)).join('')}</div>
+      <div class="link-mons" style="--n:${SLOTS.length};">${getPlayers().map(p => linkMon(link, p)).join('')}</div>
     </div>`;
 }
 
 function linkMon(link, p) {
   const live = (findLive(p.slot, link[p.slot + '_pid']) || {}).m;
   const species = live ? live.species : Number(link[p.slot + '_id']) || 0;
-  const hp = hpInfo(live || {}), dead = hp.ko || link.dead[p.slot];
+  const dead = hpInfo(live || {}).ko || link.dead[p.slot];
   const nick = (live && live.nick) || link[p.slot + '_nick'];
   const kind = species ? pokeName(species) : link[p.slot + '_name'] || '?';
   return `
-    <div class="link-mon" ${species ? `onclick="showLinkMon(${jsArg(link._k)},'${p.slot}')"` : ''}
-      title="${esc(p.label)} · ${esc(nick || kind)}${nick ? ' · ' + esc(kind) : ''}${live ? ` · Lv${live.level ?? '?'}` : ' · ohne Live-Daten'}"
-      style="--hover:${p.color};${dead ? 'opacity:0.5;' : live ? '' : 'opacity:0.75;'}">
-      ${species ? `<img src="${spriteUrl(species)}" alt="" style="width:28px;height:28px;image-rendering:pixelated;${dead ? 'filter:grayscale(1);' : ''}">` : ''}
-      <span style="color:${p.color};font-weight:700;${nick ? '' : 'font-style:italic;'}">${esc(nick || kind)}</span>
-      ${hp.has ? `<span style="font-family:'Press Start 2P',monospace;font-size:8px;color:${hp.color};">${live.curHP}/${live.maxHP}</span>` : ''}
-      ${link.killer === p.slot ? '<span title="Hier ging es zuerst K.o.">💀</span>' : ''}
+    <div class="link-mon ${dead ? 'dead' : ''}" ${species ? `onclick="showLinkMon(${jsArg(link._k)},'${p.slot}')"` : ''}
+      title="${esc(p.label)} · ${esc(nick || kind)}${nick ? ' · ' + esc(kind) : ''}${live ? ` · Lv. ${live.level ?? '?'}` : ' · ohne Live-Daten'}" style="--c:${p.color};">
+      ${species ? `<img class="sprite xs" src="${spriteUrl(species)}" alt="">` : ''}
+      <div><b class="cut">${esc(nick || kind)}${link.killer === p.slot ? ` <span title="Hier ging es zuerst K.o.">${icon('skull')}</span>` : ''}</b>${live ? hpBar(live) : ''}</div>
     </div>`;
 }
 
@@ -301,15 +295,11 @@ function renderLinks() {
   $('live-empty').style.display = players.some(p => liveOf(p.slot)) ? 'none' : 'block';
 
   rebuild($('links-status'), players.map(p => {
-    const at = liveOf(p.slot), mapKey = autoMapKey(at);
+    const at = liveOf(p.slot);
     return `
-      <div style="background:var(--surface);border:1px solid ${at ? p.color + '55' : 'var(--border)'};border-radius:6px;padding:8px 12px;display:flex;flex-direction:column;gap:5px;${at ? '' : 'opacity:0.5;'}">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <div style="font-family:'Press Start 2P',monospace;font-size:10px;color:${p.color};letter-spacing:1px;">${esc(p.label)}</div>
-          <div style="font-size:10px;color:var(--muted);">${at ? ageTag(p.slot) : 'keine Daten'}</div>
-        </div>
-        ${at ? `<div class="cut" style="font-size:11px;color:var(--muted);">Map: <strong style="color:var(--text);">${mapLabel(at)}</strong></div>` : ''}
-        ${mapKey && !getMapMappings()[mapKey] ? mapBanner(p.slot, mapKey) : ''}
+      <div class="panel player" style="--c:${p.color};">
+        <div class="head"><span class="cut" style="color:${p.color};">${esc(p.label)}</span><span class="end">${at ? ageTag(p.slot) : 'keine Daten'}</span></div>
+        ${at ? `<div class="cut muted">Ort: ${mapLabel(at)}</div>` : ''}
       </div>`;
   }).join(''));
 
@@ -319,7 +309,7 @@ function renderLinks() {
     const list = SLOTS.every(s => link.dead[s]) ? dead : where.every(w => w === 'box') ? box : team;
     list.push(linkRow(link, i + 1));
   });
-  const empty = text => `<div style="text-align:center;color:var(--muted);font-size:12px;padding:18px 0;">${text}</div>`;
+  const empty = text => `<div class="empty">${text}</div>`;
   rebuild($('links-team-list'), team.join('') || empty('Keine aktiven Links'));
   rebuild($('links-box-list'), box.join('') || empty('Keine Links in Box'));
   rebuild($('graveyard-list'), dead.join('') || empty('Noch keine gefallenen Links.'));
@@ -345,35 +335,26 @@ function renderManualLink() {
   document.getElementById('manual-link-body').innerHTML = getPlayers().map(p => {
     const mons = monsOf(p.slot).filter(m => m.pid), sel = (findLive(p.slot, _manualPids[p.slot]) || {}).m;
     return `
-      <div style="margin-bottom:14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
-          <div style="font-family:'Press Start 2P',monospace;font-size:10px;color:${p.color};letter-spacing:1px;">${esc(p.label)}</div>
-          <div style="font-size:11px;">${sel ? `Ausgewählt: <strong style="color:${p.color};">${esc(sel.nick || pokeName(sel.species))}</strong> (Lv${sel.level ?? '?'})`
-            : `<span style="color:var(--muted);">Klick ein Pokémon (${mons.length} verfügbar)</span>`}</div>
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:5px;max-height:200px;overflow-y:auto;padding:6px;background:var(--surface2);border-radius:6px;border:1px solid var(--border);">
+      <div style="margin-bottom:14px;--c:${p.color};">
+        <div class="head" style="margin-bottom:6px;color:${p.color};">${esc(p.label)}
+          <span class="end">${sel ? `Ausgewählt: ${esc(sel.nick || pokeName(sel.species))}` : `${mons.length} zur Auswahl`}</span></div>
+        <div class="pick-grid">
           ${mons.map(m => `
-            <div onclick="selectManualLink('${p.slot}',${m.pid})" title="${esc(m.nick || pokeName(m.species))} · Lv${m.level ?? '?'}"
-              style="cursor:pointer;background:var(--surface);border:2px solid ${m === sel ? p.color : 'var(--border)'};border-radius:5px;padding:5px;display:flex;flex-direction:column;align-items:center;gap:2px;">
-              <img src="${spriteUrl(m.species)}" alt="" style="width:34px;height:34px;image-rendering:pixelated;">
-              <div class="cut" style="font-size:9px;font-weight:600;max-width:100%;">${esc(m.nick || pokeName(m.species))}</div>
-              <div style="font-size:8px;color:var(--muted);">${m.box ? `B${m.box}-${m.slot ?? '?'}` : 'Team'} · Lv${m.level ?? '?'}</div>
-            </div>`).join('') || '<div style="color:var(--muted);font-size:11px;padding:12px;grid-column:1/-1;text-align:center;">Keine Live-Daten — läuft die Bridge?</div>'}
+            <button class="pick ${m === sel ? 'on' : ''}" onclick="selectManualLink('${p.slot}',${m.pid})" title="${esc(m.nick || pokeName(m.species))} · ${m.box ? `Box ${m.box}, Platz ${m.slot ?? '?'}` : 'Team'}">
+              <img class="sprite xs" src="${spriteUrl(m.species)}" alt="">
+              <span class="cut">${esc(m.nick || pokeName(m.species))}</span>
+              <span class="muted" style="font-weight:400;">${m.box ? 'Box · ' : ''}Lv. ${m.level ?? '?'}</span>
+            </button>`).join('') || '<div class="empty" style="grid-column:1/-1;">Keine Live-Daten — ist der Tracker-Starter an?</div>'}
         </div>
       </div>`;
   }).join('') + `
-    <div style="border-top:1px solid var(--border);padding-top:12px;margin-top:6px;">
-      <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
-        <label for="manual-link-route" style="font-size:11px;color:var(--muted);min-width:120px;">Route (optional, hakt ab):</label>
-        <select id="manual-link-route" style="flex:1;min-width:160px;background:var(--surface2);border:1px solid var(--border);color:var(--text);padding:5px 10px;border-radius:4px;font-family:'Exo 2',sans-serif;font-size:12px;">
-          <option value="">– keine –</option>
-          ${data.routes.map(r => `<option value="${esc(r.name)}" ${r.name === route ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
-        </select>
-      </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;">
-        <button onclick="hideManualLinkModal()" style="background:var(--surface2);border:1px solid var(--border);color:var(--muted);padding:7px 14px;border-radius:4px;cursor:pointer;font-size:12px;">Abbrechen</button>
-        <button onclick="confirmManualLink()" ${ready ? '' : 'disabled'} class="btn-primary" style="${ready ? '' : 'opacity:0.45;cursor:not-allowed;'}">Link erstellen</button>
-      </div>
+    <div class="modal-foot">
+      <select id="manual-link-route" class="field" aria-label="Route" style="flex:1;min-width:180px;">
+        <option value="">Keine Route</option>
+        ${data.routes.map(r => `<option value="${esc(r.name)}" ${r.name === route ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+      </select>
+      <button class="btn" onclick="hideManualLinkModal()">Abbrechen</button>
+      <button class="btn-primary" onclick="confirmManualLink()" ${ready ? '' : 'disabled'}>Link erstellen</button>
     </div>`;
 }
 
@@ -403,12 +384,11 @@ function renderTeamTab() {
     const cards = source => at[source].map((m, i) =>
       `<div class="mon-click" onclick="showLiveDetail('${p.slot}','${source}',${i})">${liveMonCard(m, fallen.has(m.pid))}</div>`).join('');
     return `
-      <div style="background:var(--surface);border:1px solid ${p.color}55;border-radius:8px;padding:14px;">
-        <div style="font-family:'Press Start 2P',monospace;font-size:11px;color:${p.color};letter-spacing:1px;margin-bottom:12px;">${esc(p.label)}
-          <span style="color:var(--muted);font-size:9px;">· ${at ? ageTag(p.slot) : 'keine Daten'}</span></div>
-        <div style="display:flex;flex-direction:column;gap:6px;">
-          ${at && at.team.length ? cards('team') : '<div style="color:var(--muted);font-size:12px;padding:10px;">Kein Team.</div>'}
-          ${at && at.box.length ? `<div style="font-family:'Press Start 2P',monospace;font-size:8px;color:var(--muted);letter-spacing:1px;margin:6px 0 0;">PC-BOX (${at.box.length})</div>` + cards('box') : ''}
+      <div class="panel player" style="--c:${p.color};">
+        <div class="head"><span class="cut" style="color:${p.color};">${esc(p.label)}</span><span class="end">${at ? ageTag(p.slot) : 'keine Daten'}</span></div>
+        <div class="stack">
+          ${at && at.team.length ? cards('team') : '<div class="empty">Kein Team.</div>'}
+          ${at && at.box.length ? `<div class="head" style="margin:8px 0 0;">PC-Box <span class="n">${at.box.length}</span></div>` + cards('box') : ''}
         </div>
       </div>`;
   }).join(''));
@@ -418,27 +398,20 @@ function renderTeamTab() {
 function renderEncounters() {
   const players = getPlayers();
   rebuild(document.getElementById('encounter-body'), data.encounters.map((enc, i) => `
-    <tr>
-      <td style="font-weight:600;">${esc(enc.route)}</td>
+    <tr class="enc ${enc.status === 'caught' ? 'caught' : ''} ${players.some(p => enc[p.slot + '_name']) ? '' : 'none'}">
+      <td class="place" onclick="this.parentElement.classList.toggle('open')">${esc(enc.route)}</td>
       ${players.map(p => {
         const id = Number(enc[p.slot + '_id']) || 0;
-        return `<td style="min-width:160px;">
-          <div style="display:flex;align-items:center;gap:6px;">
-            ${id ? `<img src="${spriteUrl(id)}" alt="" style="width:32px;height:32px;image-rendering:pixelated;flex-shrink:0;" loading="lazy">` : '<div style="width:32px;height:32px;flex-shrink:0;"></div>'}
-            <input class="poke-search" type="text" placeholder="Pokémon..." value="${esc(enc[p.slot + '_name'])}" autocomplete="off" style="color:${p.color};"
+        return `<td class="player"><div class="enc-mon" style="--c:${p.color};">
+            ${id ? `<img class="sprite xs" src="${spriteUrl(id)}" alt="" loading="lazy">` : ''}
+            <input type="text" placeholder="${esc(p.label)}…" aria-label="Pokémon von ${esc(p.label)}" value="${esc(enc[p.slot + '_name'])}" autocomplete="off"
               onfocus="pokeDrop(this, id => pickEncounter(this, ${i}, '${p.slot}', id))" oninput="this.onfocus()"
               onkeydown="if(event.key==='Enter')this.blur()" onblur="closePokeDrop()" onchange="typeEncounter(${i}, '${p.slot}', this.value)">
-            ${enc[p.slot + '_caught'] ? '<span title="Gefangen" style="font-size:11px;">✓</span>' : ''}
-          </div>
-        </td>`;
+            ${enc[p.slot + '_caught'] ? `<span title="Gefangen">${icon('check')}</span>` : ''}
+          </div></td>`;
       }).join('')}
-      <td>
-        <select onchange="setEncounterStatus(${i}, this.value);this.blur()">
-          <option value="caught" ${enc.status === 'caught' ? 'selected' : ''}>Gefangen</option>
-          <option value="uncaught" ${enc.status === 'caught' ? '' : 'selected'}>Nicht gefangen</option>
-        </select>
-      </td>
-      <td><input type="text" value="${esc(enc.note)}" placeholder="Notiz..." oninput="noteEncounter(${i}, this.value)" style="background:transparent;border:none;"></td>
+      <td class="state">${statusSelect(i, enc.status)}</td>
+      <td><input type="text" value="${esc(enc.note)}" placeholder="Notiz…" aria-label="Notiz" oninput="noteEncounter(${i}, this.value)"></td>
     </tr>`).join(''));
 }
 
@@ -498,6 +471,7 @@ function renderSite() {
   renderLinks();
   renderTeamTab();
   refreshPiEnemy();
+  renderItems();
   renderStarters();
 }
 
