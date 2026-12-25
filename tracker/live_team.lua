@@ -40,15 +40,25 @@ local BADGE_ADDR      = 0x226628    -- Orden-Bitfeld (u8) — identifiziert via 
                                     -- 0 → 1 (1. Orden) → 3 (2. Orden) → 7 (3.) → 15 (4.) → ...
                                     -- Wird als state.badges (Bit N = Orden N+1) gesendet
 
--- ── Rare Candy Cheat (jeden Frame Slot 1 der Items auf 65535× Sonderbonbon erzwingen) ──
--- Ersatz für AR-Code:
---   B2000024 00000000
---   000194F8 FFFF0032
--- Auf nil setzen um Cheat zu deaktivieren.
-local CHEAT_RARE_CANDY_QTY  = 65535       -- Menge (max 65535), nil = aus
-local CHEAT_RARE_CANDY_ID   = 50          -- Item-ID 50 = Sonderbonbon (Gen 5)
-local CHEAT_SAVE_PTR_ADDR   = 0x000024    -- Hier liegt der Save-Pointer in Main RAM
-local CHEAT_ITEM_SLOT_OFF   = 0x0194F8    -- Offset zum 1. Slot der Items-Tasche
+-- ── Sonderbonbon-Cheat (Standard: AN) ──
+-- Haelt immer Sonderbonbons in der Medizin-Tasche bereit, damit man nicht
+-- leveln muss. Sie bekommen einen eigenen Platz: Liegen schon welche in der
+-- Tasche, wird dort aufgefuellt, sonst kommen sie auf den ersten freien Platz.
+-- Andere Items bleiben unberuehrt.
+-- Ausschalten: Haken im BW2-Tracker-Starter entfernen (Erweitert ...) — oder
+-- hier auf false setzen, wenn du ohne das Programm spielst.
+local CHEAT_RARE_CANDY    = os.getenv("BW2_RARE_CANDY") ~= "0"
+local CHEAT_QTY           = 65535
+local CHEAT_ID            = 50          -- Item-ID 50 = Sonderbonbon (Gen 5)
+local CHEAT_SAVE_PTR_ADDR = 0x000024    -- hier liegt der Save-Pointer in Main RAM
+-- Medizin-Tasche: 48 Plaetze zu je u16 Item-ID + u16 Anzahl.
+-- Offset = 0x920 (Kopf) + 0x18400 (Beutel) + 0x7D8 (Medizin), Aufbau laut PKHeX.
+local MEDICINE_OFFSET     = 0x0194F8
+local MEDICINE_SLOTS      = 48
+-- Was in der Medizin-Tasche liegen darf (Item-IDs in Schwarz 2 / Weiss 2)
+local function isMedicine(id)
+  return (id >= 17 and id <= 54) or id == 134 or id == 504 or (id >= 565 and id <= 571) or id == 591
+end
 -- HP wird jetzt direkt aus dem verschlüsselten Party-Stats-Block
 -- gelesen (siehe decryptPartyStats unten). Keine externen Adressen
 -- mehr nötig.
@@ -61,7 +71,7 @@ local CHEAT_ITEM_SLOT_OFF   = 0x0194F8    -- Offset zum 1. Slot der Items-Tasche
 --      Pfad meldet (beim Laden über den Datei-Dialog der Normalfall).
 --      Lua + Bridge liegen im selben tracker-Ordner -> passt automatisch,
 --      setx ist dann unnötig.
---   3. Notnagel: fester Pfad (Haupt-PC). Meldet BizHawk den Skript-Pfad nur
+--   3. Notnagel: das aktuelle Verzeichnis. Meldet BizHawk den Skript-Pfad nur
 --      RELATIV (z.B. "./live_team.lua"), hilft nur Variante 1.
 -- Die Konsole zeigt beim Start, wohin geschrieben wird — im Zweifel prüfen!
 local function _scriptDir()
@@ -75,7 +85,7 @@ local function _scriptDir()
 end
 local OUTPUT_DIR = os.getenv("AUTOTRACKER_DIR")
                 or _scriptDir()
-                or "C:/trash/PokemonWebsite/autotracker"   -- Notnagel (Haupt-PC)
+                or "."
 local OUTPUT_FILE = OUTPUT_DIR .. "/state.json"
 print("[AutoTracker] state.json → " .. OUTPUT_FILE)
 
@@ -83,88 +93,56 @@ local A_POS = {[0]=0,0,0,0,0,0, 1,1,2,3,2,3, 1,1,2,3,2,3, 1,1,2,3,2,3}
 local B_POS = {[0]=1,1,2,3,2,3, 0,0,0,0,0,0, 2,3,1,1,3,2, 2,3,1,1,3,2}
 local C_POS = {[0]=2,3,1,1,3,2, 2,3,1,1,3,2, 0,0,0,0,0,0, 3,2,3,2,1,1}
 
--- Wachstumsgruppen-Codes: mf=MedFast, ms=MedSlow, s=Slow,
--- f=Fast, er=Erratic, fl=Fluctuating. Default = mf.
-local GROWTH = setmetatable({
-  -- ── Gen 5 Starter (alle Medium Slow) ──
-  [495]="ms",[496]="ms",[497]="ms",   -- Serpifeu-Linie
-  [498]="ms",[499]="ms",[500]="ms",   -- Floink-Linie
-  [501]="ms",[502]="ms",[503]="ms",   -- Ottaro-Linie
-  -- ── Andere Gen-5 Medium-Slow-Linien ──
-  [506]="ms",[507]="ms",[508]="ms",   -- Yorkleff / Terribark / Bissbark
-  [519]="ms",[520]="ms",[521]="ms",   -- Piccolente / Swaroness
-  [524]="ms",[525]="ms",[526]="ms",   -- Kiesling / Sedimantur / Brockoloss
-  [532]="ms",[533]="ms",[534]="ms",   -- Praktibalk / Strepoli / Meistagrif
-  [535]="ms",[536]="ms",[537]="ms",   -- Schallquap / Mebrana / Branawarz
-  [540]="ms",[541]="ms",[542]="ms",   -- Strawickl / Folikon / Matrifol
-  [543]="ms",[544]="ms",[545]="ms",   -- Toxiped / Rollum / Cerapendra
-  [570]="ms",[571]="ms",              -- Zorua / Zoroark
-  [574]="ms",[575]="ms",[576]="ms",   -- Mollimorba / Hypnomorba / Morbitesse
-  [577]="ms",[578]="ms",[579]="ms",   -- Monozyto / Mitodos / Zytomega
-  [599]="ms",[600]="ms",[601]="ms",   -- Klikk / Kliklak / Klikdiklak
-  [607]="ms",[608]="ms",[609]="ms",   -- Lichtel / Laternecto / Skelabra
-  [619]="ms",[620]="ms",              -- Lin-Fu / Wie-Shu
-  [624]="ms",[625]="ms",              -- Gladiantri / Caesurio
-  -- ── Gen 5 Slow-Linien ──
-  [551]="s",[552]="s",[553]="s",      -- Rokkaiman / Rabigator
-  [554]="s",[555]="s",                -- Flampion / Flampivian
-  [582]="s",[583]="s",[584]="s",      -- Gelatini-Linie
-  [602]="s",[603]="s",[604]="s",      -- Zapplardin-Linie
-  [610]="s",[611]="s",[612]="s",      -- Milza / Sharfax / Maxax
-  [627]="s",[628]="s",                -- Geronimatz / Washakwil
-  [629]="s",[630]="s",                -- Skallyk / Grypheldis
-  [633]="s",[634]="s",[635]="s",      -- Kapuno / Duodino / Trikephalo
-  [636]="s",[637]="s",                -- Ignivor / Ramoth
-  -- ── Gen-5-Legendäre & Mythen (alle Slow) ──
-  [494]="s",                          -- Victini
-  [638]="s",[639]="s",[640]="s",      -- Kobalium / Terrakium / Viridium
-  [641]="s",[642]="s",                -- Boreos / Voltolos
-  [643]="s",[644]="s",                -- Reshiram / Zekrom
-  [645]="s",[646]="s",                -- Demeteros / Kyurem
-  [647]="s",[648]="s",[649]="s",      -- Keldeo / Meloetta / Genesect
-  -- ── Gen 5 Fast-Linien ──
-  [517]="f",[518]="f",                -- Somniam / Somnivora
-  [531]="f",                          -- Ohrdoch
-  [572]="f",[573]="f",                -- Picochilla / Chillabell
-  [594]="f",                          -- Mamolida
-  -- ── Legendäre & Mythen aus älteren Gens (alle Slow) ──
-  [144]="s",[145]="s",[146]="s",      -- Arktos / Zapdos / Lavados
-  [150]="s",[151]="s",                -- Mewtu / Mew
-  [243]="s",[244]="s",[245]="s",      -- Raikou / Entei / Suicune
-  [249]="s",[250]="s",                -- Lugia / Ho-Oh
-  [377]="s",[378]="s",[379]="s",      -- Regirock / Regice / Registeel
-  [380]="s",[381]="s",                -- Latias / Latios
-  [382]="s",[383]="s",[384]="s",      -- Kyogre / Groudon / Rayquaza
-  [385]="s",[386]="s",                -- Jirachi / Deoxys
-  [483]="s",[484]="s",[485]="s",      -- Dialga / Palkia / Heatran
-  [486]="s",[487]="s",[488]="s",      -- Regigigas / Giratina / Cresselia
-  [489]="s",[490]="s",[491]="s",      -- Phione / Manaphy / Darkrai
-  [492]="s",[493]="s",                -- Shaymin / Arceus
-  -- ── Mythen mit Medium Slow ──
-  [251]="ms",                         -- Celebi
-  [480]="ms",[481]="ms",[482]="ms",   -- Selfe / Vesprit / Tobutz
-  -- ── Pseudo-Legendäre (alle Slow) ──
-  [147]="s",[148]="s",[149]="s",      -- Dratini-Linie
-  [246]="s",[247]="s",[248]="s",      -- Larvitar-Linie
-  [371]="s",[372]="s",[373]="s",      -- Kindwurm / Draschel / Brutalanda
-  [374]="s",[375]="s",[376]="s",      -- Tanhel / Metang / Metagross
-  [443]="s",[444]="s",[445]="s",      -- Kaumalat / Knarksel / Knakrack
-  -- ── Lucario-Linie & andere wichtige Pokémon ──
-  [447]="ms",[448]="ms",              -- Riolu / Lucario
-}, { __index = function() return "mf" end })
+-- Wachstumsgruppen: mf=MedFast (Standard), ms=MedSlow, s=Slow, f=Fast,
+-- er=Erratic, fl=Fluctuating. Gebraucht fuer das Level von Box-Pokemon — dort
+-- steht nur die Erfahrung.
+-- GROWTH-ANFANG (erzeugt von tools/pokedata/build.py)
+local GROWTH = setmetatable({}, { __index = function() return "mf" end })
+for rate, list in pairs({
+  ms = [[1-9 16-18 29-34 43-45 60-71 74-76 92-94 151-160 179-182 186-189 191-192 198
+    207 213 215 251-260 270-277 293-295 302 315 328-332 352 359 363-365 387-398
+    401-407 415-416 430 441 447-448 461 472 492 495-503 506-508 519-521 524-526
+    532-537 540-545 551-555 570-571 574-579 599-601 607-609 619-620]],
+  s = [[58-59 72-73 90-91 102-103 111-112 120-121 127-131 142-150 170-171 214 220-221
+    226-229 234 241 243-250 280-282 287-289 304-306 309-310 318-319 357 369
+    371-386 443-446 449-452 455 458-460 464 473 475 480-491 493-494 582-584
+    602-604 610-612 627-630 633-649]],
+  f = [[35-36 39-40 113 165-168 173-176 183-184 190 200 209-210 222 225 235 242 298
+    300-301 303 325-327 337-338 353-356 358 370 424 429 431-433 440 468 477
+    517-518 531 572-573 594]],
+  er = [[290-292 313 333-335 345-350 366-368 408-411 456-457]],
+  fl = [[285-286 296-297 314 316-317 320-321 336 341-342 425-426]],
+}) do
+  for a, b in list:gmatch("(%d+)%-?(%d*)") do
+    for id = tonumber(a), tonumber(b ~= "" and b or a) do GROWTH[id] = rate end
+  end
+end
+-- GROWTH-ENDE
 
+-- Erfahrung, ab der Level L erreicht ist (ganzzahlig wie im Spiel).
 local function expForLevel(rate, L)
   if L <= 1 then return 0 end
-  if rate == "mf" then return L*L*L end
-  if rate == "ms" then return math.max(0, math.floor((6*L*L*L)/5 - 15*L*L + 100*L - 140)) end
-  if rate == "f"  then return math.floor((4*L*L*L)/5) end
-  if rate == "s"  then return math.floor((5*L*L*L)/4) end
-  return L*L*L
+  local c = L * L * L
+  if rate == "ms" then return (6 * c) // 5 - 15 * L * L + 100 * L - 140 end
+  if rate == "f"  then return (4 * c) // 5 end
+  if rate == "s"  then return (5 * c) // 4 end
+  if rate == "er" then
+    if L <= 50 then return c * (100 - L) // 50 end
+    if L <= 68 then return c * (150 - L) // 100 end
+    if L <= 98 then return c * ((1911 - 10 * L) // 3) // 500 end
+    return c * (160 - L) // 100
+  end
+  if rate == "fl" then
+    if L <= 15 then return c * ((L + 1) // 3 + 24) // 50 end
+    if L <= 36 then return c * (L + 14) // 50 end
+    return c * (L // 2 + 32) // 50
+  end
+  return c
 end
 
 local function levelFromExp(species, exp)
   local rate = GROWTH[species]
-  for L = 1, 100 do
+  for L = 1, 99 do
     if expForLevel(rate, L + 1) > exp then return L end
   end
   return 100
@@ -175,6 +153,14 @@ local function mult32(a, b)
   local ah = math.floor(a / 0x10000) % 0x10000
   local bh = math.floor(b / 0x10000) % 0x10000
   return (((ah * bl + al * bh) % 0x10000) * 0x10000 + al * bl) % 0x100000000
+end
+
+-- Ein Zeichen des Spitznamens (UTF-16 im Spiel, mit eigenen Plaetzen fuer ♂/♀)
+local function nickChar(ch)
+  if ch == 0x246D then return "♂" elseif ch == 0x246E then return "♀" end
+  if ch >= 32 and ch < 128 then return string.char(ch) end
+  if ch > 160 and (ch < 0xD800 or ch > 0xF8FF) and utf8 then return utf8.char(ch) end
+  return "?"
 end
 
 -- Generischer Decoder für eine beliebige Pokémon-Adresse
@@ -213,8 +199,7 @@ local function decryptAt(base)
   for i = 0, 10 do
     local ch = words[bC*16 + i]
     if ch == 0xFFFF or ch == 0 then break end
-    if ch >= 32 and ch < 128 then nick = nick .. string.char(ch)
-    else nick = nick .. "?" end
+    nick = nick .. nickChar(ch)
   end
 
   return {
@@ -437,7 +422,8 @@ local function writeState()
     enemy       = cEnemy,
     enemyTeam   = cEnemyTeam,
     battleType  = cBattleType,
-    badges      = BADGE_ADDR and memory.read_u8(BADGE_ADDR) or nil,
+    -- Ohne Team ist kein Spielstand geladen; dann steht hier nur Muell.
+    badges      = #cTeam > 0 and memory.read_u8(BADGE_ADDR) or nil,
     teamCount   = #cTeam,
     boxCount    = #cBox,
     updatedAt   = os.time() * 1000,
@@ -452,15 +438,25 @@ local function writeState()
   end
 end
 
--- ── Cheat: Sonderbonbon-Menge auf festen Wert erzwingen ──
+-- ── Cheat: Sonderbonbons bereithalten ──
 local function applyRareCandyCheat()
-  if not CHEAT_RARE_CANDY_QTY then return end
+  if not CHEAT_RARE_CANDY or #cTeam == 0 then return end   -- erst mit geladenem Spielstand
   local base = memory.read_u32_le(CHEAT_SAVE_PTR_ADDR)
-  if not base or base < 0x02000000 or base >= 0x02400000 then return end
-  local addr = (base - 0x02000000) + CHEAT_ITEM_SLOT_OFF
-  if addr < 0 or addr >= 0x400000 then return end
-  local packed = (CHEAT_RARE_CANDY_QTY * 0x10000) + CHEAT_RARE_CANDY_ID
-  memory.write_u32_le(addr, packed)
+  if not base or base < 0x02000000 then return end
+  local pocket = base - 0x02000000 + MEDICINE_OFFSET
+  if pocket + MEDICINE_SLOTS * 4 > 0x400000 then return end
+
+  local own, free
+  for i = 0, MEDICINE_SLOTS - 1 do
+    local addr = pocket + i * 4
+    local id = memory.read_u16_le(addr)
+    if id == CHEAT_ID then own = own or addr
+    elseif id == 0 then free = free or addr
+    -- Etwas anderes als Medizin: dann ist das gerade nicht die Tasche. Finger weg.
+    elseif not isMedicine(id) then return end
+  end
+  local addr, value = own or free, CHEAT_QTY * 0x10000 + CHEAT_ID
+  if addr and memory.read_u32_le(addr) ~= value then memory.write_u32_le(addr, value) end
 end
 
 -- ── Hauptschleife ──
@@ -472,12 +468,12 @@ while true do
     emu.frameadvance()
   else
     frame = frame + 1
-    applyRareCandyCheat()
 
     -- Teure Reads gedrosselt (FrameCounter-Muster), Phasen versetzt damit
     -- nicht mehrere schwere Reads im selben Frame zusammenfallen:
     if frame % 20  ==  2 then refreshTeam()  end   -- Party + HP-HUD  (~3×/s)
     if frame % 20  == 12 then refreshEnemy() end   -- Gegner-Team     (~3×/s)
+    if frame % 20  ==  7 then applyRareCandyCheat() end
     if frame % 300 ==  5 then refreshBox()   end   -- PC-Box (teuer)  (~1/5s)
     if frame % 60  == 20 then writeState()   end   -- Datei schreiben (~1/s)
 
