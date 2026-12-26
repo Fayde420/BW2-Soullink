@@ -539,6 +539,7 @@ function cleanLive(at) {
     const hp = num((at.ownHP || {})[m.pid]);
     if (hp != null) m.curHP = hp;
   }
+  at.bagKnown = typeof at.bag === 'string';    // leer ist etwas anderes als unbekannt
   at.bag = new Map(String(at.bag || '').split(',').map(t => t.split(':').map(num)).filter(([id, n]) => id > 0 && n > 0));
   return at;
 }
@@ -614,6 +615,12 @@ function routeOfMap(key) {
   if (place === undefined) return undefined;
   const name = ROUTE_OF_PLACE[place] || place;
   return data.routes.some(r => r.name === name && r.method !== 'Starter') ? name : null;
+}
+
+// "Eventura City" steht in der Routenliste nur fuer den Starter. Der Name ist
+// Schluessel in der Datenbank und bleibt so; auf der Seite steht, was gemeint ist.
+function routeLabel(name) {
+  return data.routes.some(r => r.name === name && r.method === 'Starter') ? 'Starter' : name;
 }
 
 function assignMap(slot) {
@@ -728,6 +735,30 @@ function faintedMons(slot) {
   for (const [pid, m] of Object.entries((data[logKey(slot)] || {}).ko || {})) if (m && !revived[pid]) out.set(Number(pid), m);
   if (at && !at.bridge) for (const m of monsOf(slot)) if (m.pid && m.curHP === 0 && !revived[m.pid]) out.set(m.pid, m);
   return out;
+}
+// Vor den ersten Pokebaellen zaehlt kein Tod: der erste Rivalenkampf darf verloren
+// gehen. Die Bridge ab 4 regelt das selbst. Bei aelteren macht es die Seite und merkt
+// sich in log_<slot>/balls die PID des ersten Pokemon, sobald Baelle im Beutel sind —
+// die PID, damit der Eintrag nicht fuer ein anderes Spiel im selben Run gilt.
+const isBall = id => (id >= 1 && id <= 16) || (id >= 492 && id <= 499) || id === 576;
+function skipEarlyDeaths() {
+  const upd = {};
+  for (const { slot } of SITE.players) {
+    const at = liveOf(slot);
+    if (!at || !at.bridge || at.bridge >= 4 || !at.bagKnown || !at.team.length) continue;
+    const mons = monsOf(slot), log = data[logKey(slot)] = data[logKey(slot)] || {};
+    const marked = mons.some(m => m.pid && m.pid === num(log.balls));
+    if ([...at.bag.keys()].some(isBall)) {
+      if (!marked && at.team[0].pid) log.balls = upd[`${logKey(slot)}/balls`] = at.team[0].pid;
+    } else if (!marked && mons.length === 1) {
+      for (const pid of faintedMons(slot).keys()) {
+        putRevived(upd, slot, pid);
+        (data.revived = data.revived || {})[pid] = true;
+        delete log.ko[pid];
+      }
+    }
+  }
+  runUpdate(upd);
 }
 function putRevived(upd, slot, pid) {
   if (!pid) return;
@@ -844,9 +875,9 @@ function rebuild(box, html) {
 function renderRoutes() {
   rebuild(document.getElementById('route-body'), data.routes.map((r, i) => `
     <tr class="route ${r.done ? 'ok' : ''}">
-      <td class="place">${esc(r.name)}</td>
-      <td class="kind muted">${esc(r.type)}</td>
-      <td class="muted">${esc(r.method)}</td>
+      <td class="place">${esc(routeLabel(r.name))}</td>
+      <td class="kind muted">${esc(r.method === 'Starter' ? r.name : r.type)}</td>
+      <td class="muted">${esc(r.method === 'Starter' ? '–' : r.method)}</td>
       <td><label class="done"><input type="checkbox" ${r.done ? 'checked' : ''} onchange="toggleRoute(${i})">${r.done ? 'Erledigt' : 'Offen'}</label></td>
       <td><input type="text" value="${esc(r.note)}" placeholder="Notiz…" aria-label="Notiz" oninput="updateRoute(${i},this.value)"></td>
     </tr>`).join(''));
@@ -891,7 +922,7 @@ function mapLabel(at) {
   const key = autoMapKey(at), route = key && routeOfMap(key), place = key && (ZONES[key] || (route === undefined && `Map ${key}`));
   if (!place) return '–';
   const same = !route || route === place || route === ROUTE_OF_PLACE[place];
-  return `<b style="color:var(--text);">${esc(place)}</b>${same ? '' : ` · zählt als ${esc(route)}`}`;
+  return `<b style="color:var(--text);">${esc(place)}</b>${same ? '' : ` · zählt als ${esc(routeLabel(route))}`}`;
 }
 
 function showMapMappings() {
@@ -904,7 +935,7 @@ function hideMapMappings() {
 // Oben die Maps, auf denen gerade jemand steht — aendern geht nur dort, denn die
 // Nummer einer anderen Map kennt niemand auswendig. Darunter die eigenen Zuordnungen.
 function renderMapMappingsList() {
-  const own = getMapMappings(), text = r => r === '__ignore__' ? '<span class="muted">(ignoriert)</span>' : esc(r);
+  const own = getMapMappings(), text = r => r === '__ignore__' ? '<span class="muted">(ignoriert)</span>' : esc(routeLabel(r));
   const here = getPlayers().map(p => ({ ...p, key: autoMapKey(liveOf(p.slot)) })).filter(p => p.key).map(p => {
     const now = own[p.key] || routeOfMap(p.key) || '__ignore__';
     return `
@@ -914,7 +945,7 @@ function renderMapMappingsList() {
           <div style="display:flex;gap:6px;margin-top:6px;">
             <select id="live-route-${p.slot}" class="field" aria-label="Route" style="flex:1;">
               <option value="__ignore__">keine Route (Begegnungen ignorieren)</option>
-              ${data.routes.map(r => `<option value="${esc(r.name)}" ${r.name === now ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+              ${data.routes.map(r => `<option value="${esc(r.name)}" ${r.name === now ? 'selected' : ''}>${esc(routeLabel(r.name))}</option>`).join('')}
             </select>
             <button class="btn-primary" onclick="assignMap('${p.slot}')">Ändern</button>
           </div></div>

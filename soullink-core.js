@@ -64,6 +64,7 @@ function renderHeader() {
 // ══ AUTOMATIK ══ (laeuft nur im aktiven Run, siehe autoEnabled)
 function runAutomation() {
   clearRevived();
+  skipEarlyDeaths();
   SLOTS.forEach(fillStarter);
   bookEncounters({
     taken: (enc, slot) => !!enc[slot + '_id'],
@@ -206,7 +207,7 @@ function linkFromEncounter(upd, enc) {
 
 function linkByKey(key) { return data.links.find(l => l._k === key); }
 function linkText(link) {
-  return `${link.route || '(keine Route)'} — ${SLOTS.map(s => link[s + '_name'] || '?').join(' · ')}`;
+  return `${link.route ? routeLabel(link.route) : '(keine Route)'} — ${SLOTS.map(s => link[s + '_name'] || '?').join(' · ')}`;
 }
 
 function deleteLink(key) {
@@ -266,7 +267,7 @@ function linkRow(link, nr) {
   return `
     <div class="link ${dead ? 'dead' : ''}">
       <div class="link-top">
-        <span class="cut"><span class="muted">${nr}.</span> ${esc(link.route || 'Ohne Route')}</span>
+        <span class="cut"><span class="muted">${nr}.</span> ${esc(link.route ? routeLabel(link.route) : 'Ohne Route')}</span>
         ${dead ? `<button class="btn icon" onclick="reviveLink(${key})" title="Tot-Markierung entfernen (Fehleingabe)">${icon('undo')}</button>`
                : `<button class="btn icon" onclick="markLinkDead(${key})" title="Von Hand als gefallen markieren (z.B. Spieler ohne Tracker)">${icon('skull')}</button>`}
         <button class="btn icon red" onclick="deleteLink(${key})" title="Diesen Soullink löschen">${icon('trash')}</button>
@@ -351,7 +352,7 @@ function renderManualLink() {
     <div class="modal-foot">
       <select id="manual-link-route" class="field" aria-label="Route" style="flex:1;min-width:180px;">
         <option value="">Keine Route</option>
-        ${data.routes.map(r => `<option value="${esc(r.name)}" ${r.name === route ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+        ${data.routes.map(r => `<option value="${esc(r.name)}" ${r.name === route ? 'selected' : ''}>${esc(routeLabel(r.name))}</option>`).join('')}
       </select>
       <button class="btn" onclick="hideManualLinkModal()">Abbrechen</button>
       <button class="btn-primary" onclick="confirmManualLink()" ${ready ? '' : 'disabled'}>Link erstellen</button>
@@ -399,7 +400,7 @@ function renderEncounters() {
   const players = getPlayers();
   rebuild(document.getElementById('encounter-body'), data.encounters.map((enc, i) => `
     <tr class="enc ${enc.status === 'caught' ? 'caught' : ''} ${players.some(p => enc[p.slot + '_name']) ? '' : 'none'}">
-      <td class="place" onclick="this.parentElement.classList.toggle('open')">${esc(enc.route)}</td>
+      <td class="place" onclick="this.parentElement.classList.toggle('open')">${esc(routeLabel(enc.route))}</td>
       ${players.map(p => {
         const id = Number(enc[p.slot + '_id']) || 0;
         return `<td class="player"><div class="enc-mon" style="--c:${p.color};">

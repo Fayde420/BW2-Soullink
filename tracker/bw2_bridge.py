@@ -11,6 +11,7 @@ Geschrieben wird immer nur, was sich geändert hat, und zwar in EINEM Vorgang:
   log_<slot>/enc/<pid>     wilde Begegnung; die Website verbucht und löscht sie
   log_<slot>/ko/<pid>      Pokémon mit 0 KP
   log_<slot>/last          PID des letzten protokollierten Gegners
+  log_<slot>/balls         ab hier zählen Tode (siehe _deaths_count)
                                                           (Solo: log)
 
 Durch das Protokoll geht keine Begegnung und kein Tod verloren, auch wenn
@@ -35,11 +36,12 @@ from pathlib import Path
 
 import bw2_rom
 
-VERSION = 3                  # "bridge" im Live-Stand; ab 2 gibt es das Protokoll
+VERSION = 4                  # "bridge" im Live-Stand; ab 2 gibt es das Protokoll
 POLL_INTERVAL = 0.5          # Sekunden zwischen zwei Blicken in die state.json
 RUN_CHECK_INTERVAL = 3.0     # Sekunden zwischen Abfragen des aktiven Runs
 HEARTBEAT = 3.0              # so oft melden, wenn sich im Spiel nichts ändert
 SERVER_TIME = {".sv": "timestamp"}
+BALLS = {*range(1, 17), *range(492, 500), 576}       # Item-Nummern aller Bälle
 
 
 def account_email(name: str) -> str:
@@ -186,6 +188,7 @@ class Bridge(threading.Thread):
         self.pending: dict = {}           # noch nicht übertragene Ereignisse
         self.known_enemies: set = set()   # Gegner, die schon protokolliert sind
         self.fainted: set = set()         # PIDs mit 0 KP, die schon protokolliert sind
+        self.balls = None                 # PID, siehe _deaths_count
         self.rom_sent = False             # Starter und Fundorte: einmal je Run
 
     def _read_rom(self) -> None:
@@ -244,10 +247,11 @@ class Bridge(threading.Thread):
             self.pending = {}
         last = self._db(self._run_path(new, f"/{self.log_key}/last"))
         revived = self._db(self._run_path(new, "/revived")) or {}
+        balls = self._db(self._run_path(new, f"/{self.log_key}/balls"))
         name = self._db(f"{self.cfg['namespace']}{self.cfg['runs']}{new}/name")
         old_fainted, old_enemy = self.fainted, self._enemy_pid
         self._reset_run_state()
-        self.run_id = new
+        self.run_id, self.balls = new, balls
         # Der Gegner aus dem letzten Kampf kann noch im Speicher stehen, und ein
         # besiegtes Team gehört zum alten Run: beides zählt im neuen nicht.
         self.known_enemies = {last, old_enemy} - {None}
@@ -257,6 +261,22 @@ class Bridge(threading.Thread):
         self.report("run", str(name or new))
 
     # ── Ereignisse ──
+    def _deaths_count(self, state: dict) -> bool:
+        """Vor den ersten Pokébällen zählt kein Tod: Der erste Rivalenkampf darf verloren gehen.
+
+        Waren einmal Bälle im Beutel, zählt ab da jeder Tod, auch wenn sie aufgebraucht
+        sind. Gemerkt wird das mit der PID des ersten Pokémon. So gilt es nicht für einen
+        neuen Spielstand, wenn beim Anlegen des Runs noch das alte Spiel lief.
+        """
+        pids = [m["pid"] for m in (state.get("team") or []) + (state.get("box") or []) if m.get("pid")]
+        bag = state.get("bag")
+        if bag is None or self.balls in pids:       # None: eigenes Lua-Skript ohne Beutel
+            return True
+        if pids and any(int(item.split(":")[0]) in BALLS for item in bag.split(",") if item):
+            self.balls = self.pending[f"{self.log_key}/balls"] = pids[0]
+            return True
+        return len(pids) > 1                        # ein zweites Pokémon gibt es nur mit Bällen
+
     def _collect(self, state: dict) -> None:
         enemy = state.get("enemy") or {}
         pid = self._enemy_pid = enemy.get("pid") or None
@@ -272,6 +292,7 @@ class Bridge(threading.Thread):
             self.pending[f"{self.log_key}/last"] = pid
             self.known_enemies = {pid}
 
+        count = self._deaths_count(state)
         for m in state["team"]:
             pid, hp = m.get("pid"), m.get("curHP")
             if not pid or hp is None:
@@ -282,6 +303,9 @@ class Bridge(threading.Thread):
                     self.pending[f"revived/{pid}"] = None
             elif pid not in self.fainted:
                 self.fainted.add(pid)
+                if not count:              # wie von Hand wiederbelebt: gilt, bis es wieder KP hat
+                    self.pending[f"revived/{pid}"] = True
+                    continue
                 self.pending[f"{self.log_key}/ko/{pid}"] = {
                     "species": m.get("species"), "nick": m.get("nick"), "level": m.get("level"), "at": SERVER_TIME}
 
