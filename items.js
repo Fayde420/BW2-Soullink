@@ -1,12 +1,12 @@
 // Items-Reiter: Wo liegt was, was fehlt noch, was steckt im Beutel, wer lernt welche TM?
 // Gemeinsam fuer Trio, Duo und Solo. Die Bridge liefert dafuer:
-//   items_<slot>       { list: "Item.Zone+Art,...", allVm }   einmal, aus der ROM (bw2_rom.py)
+//   items_<slot>       { list: "Item.Zone+Art,...", allVm }   einmal, aus der ROM (bw2_rom.py, hgss_rom.py)
 //   autoTeam_<slot>    bag: "Item:Anzahl,..."  got: je Fundort ein Bit "eingesammelt"
 // Der Randomizer mischt die Items — die Fundorte gelten also je Spieler.
 
-// TM01-95, dann VM01-06: dieselbe Reihenfolge wie POKEDATA.tms
+// Erst die TMs, dann die VMs: dieselbe Reihenfolge wie POKEDATA.tms
 const MACHINES = POKEDATA.tms.map(([item, move], i) => (
-  { i, item, move, nr: i < 95 ? 'TM' + String(i + 1).padStart(2, '0') : 'VM0' + (i - 94), vm: i >= 95 }));
+  { i, item, move, nr: i < GAME.tms ? 'TM' + String(i + 1).padStart(2, '0') : 'VM0' + (i - GAME.tms + 1), vm: i >= GAME.tms }));
 const MACHINE_OF_ITEM = Object.fromEntries(MACHINES.map(t => [t.item, t]));
 
 const between = (id, ...ranges) => ranges.some(([a, b]) => id >= a && id <= b);
@@ -137,7 +137,7 @@ function renderItems() {
   const spots = itemSpots(slot), known = spots.length > 0, bag = (liveOf(slot) || {}).bag || new Map();
   $('item-hint').style.display = known ? 'none' : 'block';
   $('item-hint').innerHTML = `<b>${bag.size ? 'Fundorte fehlen noch' : 'Noch keine Item-Daten'}</b><br>
-    Der BW2-Tracker-Starter (ab Version 2.2) liest sie beim nächsten <b>Starten</b> aus der ROM.`;
+    Der BW2-Tracker-Starter (ab Version ${GAME.starterVersion}) liest sie beim nächsten <b>Starten</b> aus der ROM.`;
   $('item-body').style.display = known || bag.size ? '' : 'none';
   $('item-hide').checked = !!_itemPrefs.hide;
   if (!known && !bag.size) return;

@@ -369,3 +369,25 @@ tr.none .place, tr.none select { color: var(--muted); font-weight: 400; }
   .final.many { display: flex; gap: 2px; } .final.many + .many { margin-top: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before { animation-duration: 0.01s !important; transition: none !important; } .spinner { animation-duration: 3s !important; } }
+
+/* Runden und Rangliste (nur SoulSilver) */
+.duels { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.duel { display: flex; flex-direction: column; gap: 12px; }
+.duel.mine { border-color: var(--accent); }
+.duel-head { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; }
+.duel-head .cut { flex: 1; } .duel-head .muted { font-size: 13px; font-weight: 400; }
+.place { font-family: 'Press Start 2P', monospace; font-size: 14px; color: var(--muted); } .place.p1 { color: var(--gold); }
+.duel-facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.duel-facts > div { background: var(--surface2); border-radius: 8px; padding: 8px 4px; text-align: center; }
+.duel-facts b { display: block; font-size: 22px; }
+.duel-player { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; }
+.duel-player small { color: var(--muted); grid-column: 1 / -1; margin-top: -3px; }
+.badges { display: grid; grid-template-columns: repeat(8, 11px); gap: 4px; }
+.badges i { width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--border); } .badges i.on { background: var(--gold); border-color: var(--gold); }
+.round { display: flex; flex-direction: column; gap: 7px; }
+.round-head, .round-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } .round-head b { flex: 1; }
+.round-tools { margin-top: 10px; } #round-name { width: 100%; }
+.round-team { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--surface2); border: 1px solid transparent; border-radius: 8px; padding: 9px 12px; color: var(--text); font: inherit; }
+button.round-team { cursor: pointer; } button.round-team:hover { border-color: var(--border); } .round-team.shown { border-color: var(--accent); } .round-team.off { opacity: 0.6; }
+.round-team small { color: var(--muted); }
+.round-pick { display: grid; grid-template-columns: 62px 1fr 1fr; gap: 8px; align-items: center; margin-top: 8px; }

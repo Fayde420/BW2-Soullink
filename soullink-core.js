@@ -1,4 +1,4 @@
-// Kern der Soullink-Seite (Trio und Duo). Was die beiden unterscheidet — Spieler,
+// Kern der Soullink-Seiten (Trio, Duo, SoulSilver). Was sie unterscheidet — Spieler,
 // Farben, Datenbank — steht in site-config.js.
 //
 // Datenmodell je Run (nach normalizeRun):
@@ -52,11 +52,11 @@ function renderHeader() {
   const players = getPlayers();
   document.getElementById('header-players').innerHTML = players.map(p => `
     <button class="death" onclick="renamePlayer('${p.slot}')" style="--c:${p.color};"
-      title="Tode, die ${esc(p.label)} ausgelöst hat · Klick zum Umbenennen"><span class="cut">${esc(p.label)}</span>${icon('skull')} ${data.links.filter(l => l.killer === p.slot).length}</button>`).join('');
+      title="Tode, die ${esc(p.label)} ausgelöst hat${SITE.rounds ? '' : ' · Klick zum Umbenennen'}"><span class="cut">${esc(p.label)}</span>${icon('skull')} ${data.links.filter(l => l.killer === p.slot).length}</button>`).join('');
   document.getElementById('encounter-head').innerHTML = `<th>Route / Ort</th>${
     players.map(p => `<th style="color:${p.color};">${esc(p.label)}</th>`).join('')}<th>Status</th><th>Notiz</th>`;
   document.getElementById('run-subtitle').textContent = (_runsMeta[currentRunId] || {}).name
-    || 'Pokémon Schwarz 2 · ' + players.map(p => p.label).join(' · ');
+    || GAME.name + ' · ' + players.map(p => p.label).join(' · ');
   renderPiTabs();
   renderRunBanner();
 }
@@ -82,6 +82,7 @@ function runAutomation() {
   watchDeaths();
   autoTickBadges();
   persistNicknames();
+  if (SITE.rounds) writeRanking();
 }
 
 // Dupes-Regel: gesperrt ist die ganze Entwicklungsreihe jedes gefangenen Pokemon,
@@ -474,6 +475,5 @@ function renderSite() {
   refreshPiEnemy();
   renderItems();
   renderStarters();
+  if (SITE.rounds) renderRanking();
 }
-
-startWhenUnlocked(startTracker);

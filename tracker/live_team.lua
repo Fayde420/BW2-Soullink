@@ -1,5 +1,6 @@
 -- ═══════════════════════════════════════════════════════════
---  Live-AutoTracker für Pokémon Schwarz 2 (DE)
+--  Live-AutoTracker für Pokémon Schwarz 2 und SoulSilver (DE)
+--  Welches Spiel läuft, erkennt das Skript selbst.
 --  Liest das Team + Map-ID einmal pro Sekunde und schreibt
 --  alles in eine JSON-Datei. Die Python-Brücke schickt sie
 --  dann an Firebase.
@@ -173,12 +174,26 @@ local function mult32(a, b)
 end
 
 -- Ein Zeichen des Spitznamens (UTF-16 im Spiel, mit eigenen Plaetzen fuer ♂/♀)
-local function nickChar(ch)
+local function nickChar5(ch)
   if ch == 0x246D then return "♂" elseif ch == 0x246E then return "♀" end
   if ch >= 32 and ch < 128 then return string.char(ch) end
   if ch > 160 and (ch < 0xD800 or ch > 0xF8FF) and utf8 then return utf8.char(ch) end
   return "?"
 end
+
+-- Dasselbe fuer SoulSilver: das Spiel hat dort seine eigene Zeichentabelle.
+local NICK4 = { [0x1AB] = "!", [0x1AC] = "?", [0x1AD] = ",", [0x1AE] = ".", [0x1AF] = "…", [0x1B1] = "/",
+                [0x1B2] = "‘", [0x1B3] = "’", [0x1BB] = "♂", [0x1BC] = "♀", [0x1BD] = "+", [0x1BE] = "-",
+                [0x1C4] = ":", [0x1C5] = ";", [0x1DE] = " " }
+local function nickChar4(ch)
+  if ch >= 0x121 and ch <= 0x12A then return string.char(ch - 0x121 + 48) end      -- 0-9
+  if ch >= 0x12B and ch <= 0x144 then return string.char(ch - 0x12B + 65) end      -- A-Z
+  if ch >= 0x145 and ch <= 0x15E then return string.char(ch - 0x145 + 97) end      -- a-z
+  if ch >= 0x15F and ch <= 0x19E and utf8 then return utf8.char(ch - 0x15F + 0xC0) end   -- À-ÿ
+  return NICK4[ch] or "?"
+end
+
+local isHGSS = false        -- laeuft gerade SoulSilver? (siehe detectGame)
 
 -- Generischer Decoder für eine beliebige Pokémon-Adresse
 local function decryptAt(base)
@@ -188,9 +203,12 @@ local function decryptAt(base)
   if checksum == 0 then return nil end
   local seed, sum = checksum, 0
   local words = {}
+  -- SoulSilver laesst ein Pokemon, mit dem es gerade rechnet, kurz unverschluesselt
+  -- liegen und merkt sich das hier: Bit 0 = Werte, Bit 1 = Hauptblock.
+  local plain = isHGSS and memory.read_u16_le(base + 4) & 2 ~= 0
   for i = 0, 63 do
     seed = (mult32(seed, 0x41C64E6D) + 0x6073) % 0x100000000
-    local key = math.floor(seed / 0x10000) % 0x10000
+    local key = plain and 0 or math.floor(seed / 0x10000) % 0x10000
     words[i] = memory.read_u16_le(base + 8 + i * 2) ~ key
     sum = (sum + words[i]) % 0x10000
   end
@@ -217,7 +235,7 @@ local function decryptAt(base)
   for i = 0, 10 do
     local ch = words[bC*16 + i]
     if ch == 0xFFFF or ch == 0 then break end
-    nick = nick .. nickChar(ch)
+    nick = nick .. (isHGSS and nickChar4 or nickChar5)(ch)
   end
 
   return {
@@ -235,9 +253,10 @@ end
 local function decryptPartyStats(base, pid)
   local seed = pid
   local words = {}
+  local plain = isHGSS and memory.read_u16_le(base + 4) & 1 ~= 0
   for i = 0, 41 do
     seed = (mult32(seed, 0x41C64E6D) + 0x6073) % 0x100000000
-    local key = math.floor(seed / 0x10000) % 0x10000
+    local key = plain and 0 or math.floor(seed / 0x10000) % 0x10000
     words[i] = memory.read_u16_le(base + 0x88 + i * 2) ~ key
   end
   return {
@@ -360,9 +379,147 @@ local cField       = nil    -- PIDs der Gegner, die gerade vorne stehen
 local cOwnHP       = nil    -- PID -> KP im laufenden Kampf
 local cBag         = nil    -- "Item:Anzahl,Item:Anzahl,..."
 
+local teamSlots = {}      -- zuletzt lesbarer Stand je Platz
+
+-- ── SoulSilver ──
+-- Hier liegt alles an wechselnden Stellen, zwei feste Zeiger fuehren aber hin:
+--   SAVE   Spielstand im Speicher; darin haben alle Bloecke feste Plaetze
+--   FIELD  die Spielwelt; laeuft ein Kampf, haengt er als Unterprogramm daran
+-- Aufbau laut pret/pokeheartgold, Adressen der deutschen Fassung am laufenden
+-- Spiel nachgesehen.
+local HG_SAVE, HG_FIELD = 0x111860, 0x1D4138
+local HG_PROFILE, HG_PARTY, HG_BAG = 0x60, 0x90, 0x644     -- Trainer, Team, Beutel
+local HG_FLAGS, HG_FLAG_BYTES      = 0xDE4 + 0x2E0, 364    -- Merker, hinter den Variablen
+local HG_PLACE, HG_BOXES           = 0x1234, 0xF700        -- Standort, PC-Boxen
+local HG_MON, HG_BOX_COUNT         = 236, 18
+-- Faecher im Beutel, hintereinander: Items, Basis, TM/VM, Briefe, Medizin, Beeren,
+-- Baelle, Kampf. HG_MEDICINE ist der Anfang der Medizin.
+local HG_BAG_SLOTS, HG_MEDICINE, HG_MEDICINE_SLOTS = 165 + 50 + 101 + 12 + 40 + 64 + 24 + 30, 1312, 40
+local HG_LAST_ITEM = 536
+-- Im Kampf: Nummer des Unterprogramms und Plaetze in dessen Daten
+local HG_BATTLE = 12
+local HG_ACTIVE, HG_FIGHTERS, HG_FIGHTER = 0x219C, 0x2D40, 0xC0
+
+local function hgSave(offset)
+  local save = readPtr(HG_SAVE)
+  return save and save + 0x10 + offset
+end
+
+-- Alle Pokémon eines Teams, der Reihe nach. nil: hier liegt keins.
+local function hgParty(base)
+  local count = memory.read_u32_le(base + 4)
+  if count < 1 or count > 6 then return nil end
+  local list = {}
+  for i = 0, count - 1 do list[i + 1] = decryptFull(base + 8 + i * HG_MON) or false end
+  return list
+end
+
+-- Im hohen Gras rechnet das Spiel in jedem zweiten Bild am vordersten Pokemon, dann
+-- ist es kurz nicht lesbar. hgAgain laesst das naechste Bild gleich noch mal lesen.
+local hgAgain = false
+local function hgTeam()
+  local base = hgSave(HG_PARTY)
+  local list, team = base and hgParty(base) or {}, {}
+  hgAgain = false
+  for i = 1, #list do hgAgain = hgAgain or list[i] == false end
+  for i = 1, 6 do                                 -- gerade nicht lesbar: siehe refreshTeam
+    local m, old = list[i] or nil, teamSlots[i]
+    if list[i] == false and old and old.pid == memory.read_u32_le(base + 8 + (i - 1) * HG_MON) then m = old end
+    teamSlots[i] = m
+    team[#team + 1] = m
+  end
+  cTeam = team
+end
+
+local function hgBox()
+  local base, box = hgSave(HG_BOXES), {}
+  for b = 0, base and HG_BOX_COUNT - 1 or -1 do
+    for s = 0, BOX_SLOTS - 1 do
+      local addr = base + b * 0x1000 + s * BOX_MON_SIZE
+      local m = memory.read_u32_le(addr) ~= 0 and decryptAt(addr)
+      if m then m.box, m.slot = b + 1, s + 1; box[#box + 1] = m end
+    end
+  end
+  cBox = box
+end
+
+local function hgBag()
+  local base, parts = hgSave(HG_BAG), {}
+  for i = 0, base and HG_BAG_SLOTS - 1 or -1 do
+    local id = memory.read_u16_le(base + i * 4)
+    if id > HG_LAST_ITEM then cBag = nil; return end
+    if id > 0 then parts[#parts + 1] = id .. ":" .. memory.read_u16_le(base + i * 4 + 2) end
+  end
+  cBag = table.concat(parts, ",")
+end
+
+-- Daten des laufenden Kampfes oder nil
+local function hgBattle()
+  local field = readPtr(HG_FIELD)
+  local manager = field and readPtr(field)
+  local app = manager and readPtr(manager + 4)
+  if not app or memory.read_u32_le(app + 0x0C) ~= HG_BATTLE then return nil end
+  local sys = readPtr(app + 0x1C)
+  local fighters = sys and memory.read_u32_le(sys + 0x44)
+  if fighters ~= 2 and fighters ~= 4 then return nil end
+  local ctx = readPtr(sys + 0x30)
+  if ctx then return sys, ctx, fighters end
+end
+
+-- Kaempfer 0 und 2 gehoeren zum Spieler, 1 und 3 zum Gegner. Bei zwei Trainern
+-- hat jeder sein eigenes Team, sonst teilen sich 1 und 3 das erste.
+local function hgEnemy()
+  local sys, ctx, fighters = hgBattle()
+  local function party(n)
+    local at = sys and readPtr(sys + 0x68 + n * 4)
+    return at and hgParty(at)
+  end
+  local own, foes = party(0), party(1)
+  if not own or not foes then
+    cEnemyTeam, cEnemy, cField, cOwnHP, cBattleType, cBattleKind = {}, nil, nil, nil, nil, nil
+    return
+  end
+  local foes2 = party(3)
+
+  -- Wer vorne steht, fuehrt seine KP im Kampf mit; im Team stehen sie erst danach.
+  local front = {}
+  for n = 0, fighters - 1 do
+    local list = n % 2 == 0 and own or n == 3 and foes2 or foes
+    local m, at = list[memory.read_u8(ctx + HG_ACTIVE + n) + 1], ctx + HG_FIGHTERS + n * HG_FIGHTER
+    if m and memory.read_u32_le(at + 0x68) == m.pid then
+      local hp, max = memory.read_u32_le(at + 0x4C), memory.read_u32_le(at + 0x50)
+      if max > 0 and max < 1000 and hp <= max then m.curHP, m.maxHP = hp, max end
+      if n % 2 == 1 then front[#front + 1] = m end
+    end
+  end
+
+  local team, field, enemy = {}, {}, nil
+  for _, list in ipairs({ foes, foes2 or {} }) do
+    for _, m in ipairs(list) do
+      if m then team[#team + 1] = m; m.slot = #team end
+    end
+  end
+  for _, m in ipairs(front) do
+    if (m.curHP or 0) > 0 then field[#field + 1] = m.pid; enemy = enemy or m end
+  end
+  enemy = enemy or front[1]
+  if not enemy then return end                    -- der Kampf baut sich gerade erst auf
+  cEnemyTeam, cField, cEnemy, cBattleKind = team, field, enemy, fighters == 4 and 1 or 0
+
+  local mine, hp = false, {}
+  for _, b in ipairs(own) do
+    if b then
+      hp[tostring(b.pid)] = b.curHP
+      for _, m in ipairs(cTeam) do mine = mine or m.pid == b.pid end
+    end
+  end
+  cOwnHP = mine and hp or nil
+  local kind = memory.read_u32_le(sys + 0x2C)     -- Bit 0 = Trainer, Bit 10 = Lyras Fang-Demo
+  cBattleType = (not mine or kind & 0x400 ~= 0) and "demo" or kind & 1 ~= 0 and "trainer" or "wild"
+end
+
 -- Party (6 Slots) lesen. Rechnet das Spiel gerade selbst an einem Pokémon, passt
 -- dessen Prüfsumme kurz nicht: dann gilt der letzte Stand weiter.
-local teamSlots = {}
 local function refreshTeam()
   local team = {}
   for slot = 0, 5 do
@@ -440,9 +597,17 @@ local function refreshBag()
 end
 
 local function readFlags()
-  local hex = {}
-  for i = 0, EVENT_BYTES - 1 do hex[#hex + 1] = string.format("%02x", memory.read_u8(EVENT_FLAGS + i)) end
+  local from, count, hex = EVENT_FLAGS, EVENT_BYTES, {}
+  if isHGSS then from, count = hgSave(HG_FLAGS), HG_FLAG_BYTES end
+  for i = 0, from and count - 1 or -1 do hex[#hex + 1] = string.format("%02x", memory.read_u8(from + i)) end
   return table.concat(hex)
+end
+
+-- Orden als Bits: Bit N = Orden N+1. In SoulSilver erst Johto, dann ab Bit 8 Kanto.
+local function readBadges()
+  if not isHGSS then return memory.read_u8(BADGE_ADDR) end
+  local profile = hgSave(HG_PROFILE)
+  return profile and memory.read_u8(profile + 0x1E) | memory.read_u8(profile + 0x23) << 8
 end
 
 -- PC-Box (720 Slots) — teuerster Scan, läuft deshalb am seltensten
@@ -452,8 +617,14 @@ end
 
 local function writeState()
   -- Baut den State NUR aus den gecachten Werten (kein Decrypt im Schreibpfad).
-  local childMap  = memory.read_u16_le(MAP_HEADER_CHILD)
-  local parentMap = memory.read_u16_le(MAP_HEADER_PARENT)
+  local childMap, parentMap
+  if isHGSS then
+    local place = hgSave(HG_PLACE)
+    childMap = place and memory.read_u16_le(place) or 0
+    parentMap = childMap
+  else
+    childMap, parentMap = memory.read_u16_le(MAP_HEADER_CHILD), memory.read_u16_le(MAP_HEADER_PARENT)
+  end
   local state = {
     -- Kanonische Map-ID: child bevorzugt (genauer), parent als Fallback
     mapHeader       = (childMap > 0) and childMap or parentMap,
@@ -468,11 +639,12 @@ local function writeState()
     battleType  = cBattleType,       -- "wild", "trainer" oder "demo"
     battleKind  = cBattleKind,
     -- Ohne Team ist kein Spielstand geladen; dann steht hier nur Muell.
-    badges      = #cTeam > 0 and memory.read_u8(BADGE_ADDR) or nil,
+    badges      = #cTeam > 0 and readBadges() or nil,
     bag         = #cTeam > 0 and cBag or nil,
     flags       = #cTeam > 0 and readFlags() or nil,
     teamCount   = #cTeam,
     boxCount    = #cBox,
+    game        = isHGSS and "SoulSilver" or nil,     -- fehlt bei Schwarz 2 / Weiß 2
     updatedAt   = os.time() * 1000,
   }
   local f = io.open(OUTPUT_FILE, "w")
@@ -488,13 +660,18 @@ end
 -- ── Cheat: Sonderbonbons bereithalten ──
 local function applyRareCandyCheat()
   if not CHEAT_RARE_CANDY or #cTeam == 0 then return end   -- erst mit geladenem Spielstand
-  local base = memory.read_u32_le(CHEAT_SAVE_PTR_ADDR)
-  if not base or base < 0x02000000 then return end
-  local pocket = base - 0x02000000 + MEDICINE_OFFSET
-  if pocket + MEDICINE_SLOTS * 4 > 0x400000 then return end
+  local pocket, slots, amount = nil, MEDICINE_SLOTS, CHEAT_QTY
+  if isHGSS then
+    pocket, slots, amount = hgSave(HG_BAG + HG_MEDICINE), HG_MEDICINE_SLOTS, 999
+  else
+    local base = memory.read_u32_le(CHEAT_SAVE_PTR_ADDR)
+    if not base or base < 0x02000000 then return end
+    pocket = base - 0x02000000 + MEDICINE_OFFSET
+  end
+  if not pocket or pocket + slots * 4 > 0x400000 then return end
 
   local own, free
-  for i = 0, MEDICINE_SLOTS - 1 do
+  for i = 0, slots - 1 do
     local addr = pocket + i * 4
     local id = memory.read_u16_le(addr)
     if id == CHEAT_ID then own = own or addr
@@ -502,8 +679,26 @@ local function applyRareCandyCheat()
     -- Etwas anderes als Medizin: dann ist das gerade nicht die Tasche. Finger weg.
     elseif not isMedicine(id) then return end
   end
-  local addr, value = own or free, CHEAT_QTY * 0x10000 + CHEAT_ID
+  local addr, value = own or free, amount * 0x10000 + CHEAT_ID
   if addr and memory.read_u32_le(addr) ~= value then memory.write_u32_le(addr, value) end
+end
+
+-- Welches Spiel? Die Kennung aus dem Kopf der ROM liegt am Ende des Speichers.
+-- "IPG" = SoulSilver, "IPK" = HeartGold, der vierte Buchstabe ist die Sprache.
+-- Alles andere behandelt das Skript wie bisher als Schwarz 2.
+local GAME_CODE, wrongGame = 0x3FFE0C, nil
+local function detectGame()
+  local code = ""
+  for i = 0, 3 do code = code .. string.char(memory.read_u8(GAME_CODE + i)) end
+  local hgss = code:match("^IP[GK]") ~= nil
+  local wrong = hgss and code ~= "IPGD" and code or nil
+  if hgss ~= isHGSS or wrong ~= wrongGame then
+    isHGSS, wrongGame = hgss, wrong
+    cTeam, cBox, cEnemyTeam, cBag, teamSlots, hgAgain = {}, {}, {}, nil, {}, false
+    cEnemy, cField, cOwnHP, cBattleType, cBattleKind = nil, nil, nil, nil, nil
+    print("[AutoTracker] Spiel: " .. (wrong and code .. " wird nicht unterstützt, nur die deutsche SoulSilver"
+                                      or hgss and "SoulSilver" or "Schwarz 2 / Weiß 2"))
+  end
 end
 
 -- ── Hauptschleife ──
@@ -518,16 +713,19 @@ while true do
 
     -- Teure Reads gedrosselt (FrameCounter-Muster), Phasen versetzt damit
     -- nicht mehrere schwere Reads im selben Frame zusammenfallen:
-    if frame % 20  ==  2 then refreshTeam()  end   -- Party           (~3×/s)
-    if frame % 20  == 12 then refreshEnemy() end   -- Kampf           (~3×/s)
-    if frame % 20  ==  7 then applyRareCandyCheat() end
-    if frame % 300 ==  5 then refreshBox()   end   -- PC-Box (teuer)  (~1/5s)
-    if frame % 120 == 15 then refreshBag()   end   -- Beutel          (~1/2s)
-    if frame % 60  == 20 then writeState()   end   -- Datei schreiben (~1/s)
+    if frame % 60  ==  1 then detectGame()   end
+    if not wrongGame then
+      if frame % 20  ==  2 or hgAgain then (isHGSS and hgTeam or refreshTeam)() end   -- Party           (~3×/s)
+      if frame % 20  == 12 then (isHGSS and hgEnemy or refreshEnemy)() end   -- Kampf           (~3×/s)
+      if frame % 20  ==  7 then applyRareCandyCheat() end
+      if frame % 300 ==  5 then (isHGSS and hgBox or refreshBox)()     end   -- PC-Box (teuer)  (~1/5s)
+      if frame % 120 == 15 then (isHGSS and hgBag or refreshBag)()     end   -- Beutel          (~1/2s)
+      if frame % 60  == 20 then writeState()   end   -- Datei schreiben (~1/s)
+    end
 
     -- Anzeige bewusst minimal: nur der Aktiv-Status (Details stehen auf der
     -- Website; Map/Team/Kampf-Infos hier waren nur Debug-Hilfe).
-    gui.text(8, 8, "AutoTracker " .. (lastWriteOk and "AKTIV" or "(...)"))
+    gui.text(8, 8, "AutoTracker " .. (wrongGame and "kennt dieses Spiel nicht" or lastWriteOk and "AKTIV" or "(...)"))
 
     emu.frameadvance()
   end

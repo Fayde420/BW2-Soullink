@@ -1,6 +1,7 @@
 // Gemeinsamer Kern aller drei Tracker-Seiten (Trio, Duo, Solo).
 // Reihenfolge der Skripte: site-config, pokedata, gamedata, layout, tracker-core,
-// pokeinfo, items, dann soullink-core (Trio/Duo) bzw. solo-core.
+// pokeinfo, items, dann soullink-core (Trio/Duo) bzw. solo-core. SoulSilver laedt
+// danach noch runden.js: Teams, die gegeneinander spielen, statt einzelner Runs.
 //
 //   1. Ausgabe absichern    2. Anmelden + Start    3. Schreiben
 //   4. Runs: ansehen/aktivieren    5. Ordner    6. Daten vereinheitlichen
@@ -21,8 +22,10 @@ let _unlock = null;
 
 // Firebase kennt nur E-Mail-Adressen; diese gibt es nicht, sie sind nur Kontonamen.
 // Gegenstueck in Python: account_email() in autotracker/bw2_bridge.py.
-function accountEmail(name) { return name.toLowerCase().replace(/[^a-z0-9]/g, '') + '@bw2-tracker.example'; }
+function accountKey(name)   { return name.toLowerCase().replace(/[^a-z0-9]/g, ''); }
+function accountEmail(name) { return accountKey(name) + '@bw2-tracker.example'; }
 function logout() { firebase.auth().signOut(); }
+let _account = null;           // wer hier angemeldet ist ("linus")
 
 function startWhenUnlocked(boot) {
   firebase.initializeApp(SITE.firebase);
@@ -46,6 +49,7 @@ function startWhenUnlocked(boot) {
       const name = user && (SITE.login.names.find(n => accountEmail(n) === user.email) || user.email);
       document.getElementById('account-name').textContent = name || '';
       document.getElementById('account').style.display = user ? '' : 'none';
+      _account = user ? user.email.split('@')[0] : null;
       if (user) return _unlock();
       screen.style.display = 'flex';
       input.focus();
@@ -178,6 +182,25 @@ let _serverTimeOffset = 0;
 function startTracker() {
   data = normalizeRun(null);
   db.ref('.info/serverTimeOffset').on('value', s => { _serverTimeOffset = s.val() || 0; });
+  watchRuns();
+  db.ref(SITE.paths.global).on('value', s => {
+    _globalMap = Object.assign({ mapIdToRoute: {}, players: {} }, s.val());
+    _globalLoaded = true;
+    renderHeader();
+    render();
+  });
+  window.addEventListener('pagehide', flushWrites);
+  // Solange jemand in einem Bereich tippt, wird der nicht neu gebaut — danach nachholen.
+  document.addEventListener('focusout', () => setTimeout(render, 50));
+  setInterval(refreshAges, 1000);
+  setTimeout(() => {
+    const el = document.getElementById('loading-text');
+    if (el) el.textContent = 'Keine Verbindung zur Datenbank …';
+  }, 12000);
+}
+
+// Welche Runs gibt es, und welcher ist aktiv?
+function watchRuns() {
   foldersRef().on('value', s => {
     _folders = s.val() || {};
     if (_selectedFolder && _selectedFolder !== '__all__' && !_folders[_selectedFolder]) _selectedFolder = '__all__';
@@ -189,12 +212,6 @@ function startTracker() {
     followActiveRun();
     renderHeader(); renderFolderBar(); renderRunList();
   });
-  db.ref(SITE.paths.global).on('value', s => {
-    _globalMap = Object.assign({ mapIdToRoute: {}, players: {} }, s.val());
-    _globalLoaded = true;
-    renderHeader();
-    render();
-  });
   db.ref(SITE.paths.active).on('value', s => {
     const id = s.val();
     activeRunId = typeof id === 'string' && id ? id : null;
@@ -204,14 +221,6 @@ function startTracker() {
     renderHeader(); renderRunList();
     render();
   });
-  window.addEventListener('pagehide', flushWrites);
-  // Solange jemand in einem Bereich tippt, wird der nicht neu gebaut — danach nachholen.
-  document.addEventListener('focusout', () => setTimeout(render, 50));
-  setInterval(refreshAges, 1000);
-  setTimeout(() => {
-    const el = document.getElementById('loading-text');
-    if (el) el.textContent = 'Keine Verbindung zur Datenbank …';
-  }, 12000);
 }
 
 function newestRun() {
@@ -249,7 +258,11 @@ function openRun(id) {
     showLoading(false);
   };
   _runSub = { ref, cb };
-  ref.on('value', cb);
+  ref.on('value', cb, e => {               // darf nicht gelesen werden
+    console.warn('[Tracker] Laden fehlgeschlagen', e);
+    _runSub = null;
+    showLoading(false);
+  });
 }
 
 function showLoading(on) {
@@ -649,10 +662,6 @@ function isTrainerBattle(at) {
   return mons.some(m => m && m.otTid && m.otTid !== own);
 }
 
-// Wie viele Begegnungen am Anfang einer Route nicht zaehlen (Bells Fang-Demo).
-// Nur fuer alte Bridges: ab 3 erkennt das Lua-Skript die Demo selbst (demo: false).
-const TUTORIAL_SKIP = { 'Route 19': 1 };
-
 // Noch nicht verbuchte wilde Begegnungen eines Spielers.
 // Quelle ist das Protokoll der Bridge (log_<slot>/enc): so geht auch dann nichts
 // verloren, wenn waehrend des Kampfes keine Seite offen war oder die Map erst
@@ -694,7 +703,7 @@ function bookEncounters({ taken, isDupe, book, after }) {
     const enc = route && data.encounters.find(e => e.route === route);
     const upd = {};
     if (enc && !taken(enc, c.slot)) {
-      const skip = c.demo === false ? 0 : TUTORIAL_SKIP[route] || 0;
+      const skip = c.demo === false ? 0 : GAME.tutorialSkip[route] || 0;
       const skipped = skip ? tutorialSkips(c.slot, route) : [];
       if (skipped.includes(c.pid)) { /* dieser Kampf ist schon uebersprungen */ }
       else if (skipped.length < skip) {
@@ -778,23 +787,22 @@ function clearRevived() {
 
 // Orden-Bitfeld nur uebernehmen, wenn es zum Team passt. Beim Start der ROM
 // steht an der Stelle Muell — damit galten in vielen Runs alle 8 Orden als
-// geholt. Orden gibt es in Schwarz 2 der Reihe nach, gueltig sind also nur
-// 0, 1, 3, 7, 15 ...; dazu ein Mindest-Level, weit unter den Arenaleitern.
-const BADGE_MIN_LEVEL = [0, 6, 9, 12, 15, 18, 22, 26, 28];
+// geholt. Was gueltig ist, haengt vom Spiel ab (GAME in gamedata.js).
+function countBits(b) { let n = 0; for (; b; b &= b - 1) n++; return n; }
 function plausibleBadges(at) {
   const b = at && at.badges;
-  if (typeof b !== 'number' || b < 1 || b > 255 || (b & (b + 1)) !== 0) return 0;
-  const count = Math.round(Math.log2(b + 1));
+  if (!Number.isInteger(b) || b < 1 || b > 0xFFFF || !GAME.badgesOk(b)) return 0;
+  const min = GAME.badgeMinLevel[Math.min(countBits(b), GAME.badgeMinLevel.length - 1)];
   const top = Math.max(0, ...[...at.team, ...at.box].map(m => m.level || 0));
-  return at.team.length && top >= BADGE_MIN_LEVEL[count] ? b : 0;
+  return at.team.length && top >= min ? b : 0;
 }
 function autoTickBadges() {
   // Bei mehreren Spielern zaehlt ein Orden, sobald ihn einer hat.
   const bits = SITE.players.reduce((n, p) => n | plausibleBadges(liveOf(p.slot)), 0);
   const upd = {};
-  for (let i = 0; i < 8; i++) {
-    if ((bits & (1 << i)) && !data.gymState[i]) { data.gymState[i] = true; upd[`gymState/${i}`] = true; }
-  }
+  GYMS.forEach((g, i) => {
+    if (g.badge && bits & 1 << (g.bit ?? i) && !data.gymState[i]) { data.gymState[i] = true; upd[`gymState/${i}`] = true; }
+  });
   runUpdate(upd);
 }
 

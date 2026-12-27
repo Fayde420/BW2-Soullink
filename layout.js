@@ -40,7 +40,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') document.querySelectorAll('.modal').forEach(m => { m.style.display = 'none'; });
 });
 
-document.title = SITE.title + ' – Pokémon Schwarz 2';
+document.title = SITE.title + ' – ' + GAME.name;
 document.getElementById('site-title').textContent = SITE.title;
 document.querySelector('header').insertAdjacentHTML('beforeend', `
 <p id="account" style="display:none;">Angemeldet als <b id="account-name"></b> · <a href="#" onclick="logout();return false">Abmelden</a></p>`);

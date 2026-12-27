@@ -1,5 +1,5 @@
 // Alles rund um Pokemon-Daten: Nachschlagen, Suchliste, Pokemon-Tab, Detailfenster.
-// Gemeinsam fuer Trio, Duo und Solo. Die Daten (Gen-5-Stand) liegen in
+// Gemeinsam fuer Trio, Duo und Solo. Die Daten (Stand des jeweiligen Spiels) liegen in
 // pokedata.js — zur Laufzeit wird nichts mehr von der PokeAPI geholt.
 
 const TYPE_COLORS = {
@@ -58,6 +58,8 @@ const ABILITY_VS_TYPE = {
   26: { ground: 0 }, 10: { electric: 0 }, 31: { electric: 0 }, 78: { electric: 0 }, 11: { water: 0 }, 87: { water: 0 },
   114: { water: 0 }, 18: { fire: 0 }, 157: { grass: 0 }, 47: { fire: 0.5, ice: 0.5 }, 85: { fire: 0.5 },
 };
+// Blitzfaenger und Sturmsog lenken vor Gen 5 nur um, sie schuetzen nicht
+if (GAME.gen < 5) { delete ABILITY_VS_TYPE[31]; delete ABILITY_VS_TYPE[114]; }
 const WONDER_GUARD = 25;
 
 // Wie stark trifft jeder Angriffstyp dieses Pokemon? { 4: [...], 2: [...], ... }
@@ -192,14 +194,14 @@ function selectPokeInfo(id, formId, ability) {
   $('pokeinfo-output').style.display = 'block';
 }
 
-// Fangchance in Gen 5: Pokeball, kein Status, normales Gras. hp: Anteil der KP.
+// Fangchance: Pokeball, kein Status, normales Gras. hp: Anteil der KP.
 const CATCH_FULL = 'Mit einem normalen Pokéball bei vollen KP, ohne Statusproblem';
 function percent(v) { return `${v.toFixed(1).replace('.', ',')} %`; }
 function catchChance(rate, hp = 1) {
   const x = rate * (3 - 2 * hp) / 3;
   if (x >= 255) return 100;
   const y = Math.floor(65536 / Math.sqrt(Math.sqrt(255 / x)));
-  return Math.min(100, Math.pow(y / 65536, 3) * 100);
+  return Math.min(100, Math.pow(y / 65536, GAME.shakes) * 100);
 }
 
 function syncLevelInput(source) {

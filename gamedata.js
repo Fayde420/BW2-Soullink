@@ -1,6 +1,22 @@
 // Routen und Arenen von Schwarz 2 / Weiss 2 — fuer alle drei Seiten gleich.
 // Neue Runs bekommen diese Liste; bestehende Runs behalten ihre gespeicherte.
 // Die Namen sind Schluessel (Map-Zuordnungen, Encounter): nicht umbenennen.
+// SoulSilver hat eine eigene Fassung dieser Datei: Soulsilver/gamedata.js.
+
+// Was die Spiele unterscheidet und nicht in einer Tabelle steht
+const GAME = {
+  name: 'Pokémon Schwarz 2', gen: 5, starterVersion: '2.2',
+  tms: 95,                               // so viele TMs; was in POKEDATA.tms danach kommt, sind VMs
+  shakes: 3,                             // so oft muss ein Ball wackeln
+  // Orden gibt es hier der Reihe nach, gueltig sind also nur 0, 1, 3, 7, 15 ...
+  badgesOk: b => b < 256 && (b & (b + 1)) === 0,
+  // Mindest-Level je Anzahl Orden, weit unter den Arenaleitern
+  badgeMinLevel: [0, 6, 9, 12, 15, 18, 22, 26, 28],
+  // Wie viele Begegnungen am Anfang einer Route nicht zaehlen (Bells Fang-Demo). Nur
+  // fuer alte Bridges: ab 3 erkennt das Lua-Skript die Demo selbst (demo: false).
+  tutorialSkip: { 'Route 19': 1 },
+};
+
 function initRoutes() {
   return [
     ['Eventura City', 'Stadt', 'Starter'],
@@ -57,6 +73,7 @@ function initRoutes() {
 }
 
 // gymState in der Datenbank ist 0-basiert: Index in dieser Liste, nicht "num".
+// Der Index ist auch die Nummer des Ordens im Spiel, wenn dort kein "bit" steht.
 const GYMS = [
   { num: 1, name: 'Eventura City',  leader: 'Cheren',    type: 'Normal',  lvl: '13/11', badge: 'Grundorden' },
   { num: 2, name: 'Vapydro City',   leader: 'Mica',      type: 'Gift',    lvl: '18/16', badge: 'Giftorden' },

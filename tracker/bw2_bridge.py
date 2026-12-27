@@ -14,6 +14,11 @@ Geschrieben wird immer nur, was sich geändert hat, und zwar in EINEM Vorgang:
   log_<slot>/balls         ab hier zählen Tode (siehe _deaths_count)
                                                           (Solo: log)
 
+Bei SoulSilver liegt das unter daten/<runde>/<team>, und der Platz im Team ergibt
+sich aus dem Konto. Dazu kommt, was auch die Gegner sehen dürfen:
+
+  rangliste/<runde>/<team>/<slot>   Orden, höchstes Level, Liga geschafft?
+
 Durch das Protokoll geht keine Begegnung und kein Tod verloren, auch wenn
 gerade niemand die Website offen hat oder kurz das Internet weg ist.
 
@@ -35,6 +40,7 @@ from datetime import datetime
 from pathlib import Path
 
 import bw2_rom
+import hgss_rom
 
 VERSION = 4                  # "bridge" im Live-Stand; ab 2 gibt es das Protokoll
 POLL_INTERVAL = 0.5          # Sekunden zwischen zwei Blicken in die state.json
@@ -44,9 +50,13 @@ SERVER_TIME = {".sv": "timestamp"}
 BALLS = {*range(1, 17), *range(492, 500), 576}       # Item-Nummern aller Bälle
 
 
+def account_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
 def account_email(name: str) -> str:
     """Firebase kennt nur E-Mail-Adressen; diese gibt es nicht, sie sind nur Kontonamen."""
-    return re.sub(r"[^a-z0-9]", "", name.lower()) + "@bw2-tracker.example"
+    return account_key(name) + "@bw2-tracker.example"
 
 
 # players: Aufrufname -> Slot in der Datenbank. Bei Trio heißen die Slots aus
@@ -76,7 +86,20 @@ MODES = {
         "players": {},
         "accounts": ("Linus",),
     },
+    # rounds: Zweierteams, die gegeneinander spielen (Soulsilver/runden.js). Wer in
+    # welchem Team ist, steht in der Runde — darum gibt es hier keine "players".
+    # Die beiden Werte stammen aus der site-config.js des neuen Firebase-Projekts.
+    "SoulSilver": {
+        "firebase": "https://soulsilver2v2-default-rtdb.europe-west1.firebasedatabase.app",
+        "api_key": "AIzaSyAzmw1Pch3VODOmQzPOJLyN-R-XsSsDS94",
+        "namespace": "", "runs": "runden/", "data": "daten/", "active": "aktiv",
+        "rounds": True, "slots": ("p1", "p2"), "players": {},
+        "accounts": ("Linus", "Jannik", "Glenn", "Jonah", "Lukas", "Niklas", "Emily", "Tamina"),
+    },
 }
+# Was noch kein Firebase-Projekt hat, taucht im Starter nicht auf.
+READY = [mode for mode, cfg in MODES.items() if "HIER-EINTRAGEN" not in cfg["firebase"] + cfg["api_key"]]
+CHAMPION_FLAG = 0x964         # SoulSilver: dieser Merker geht mit dem ersten Sieg über die Liga an
 
 # Felder aus der state.json. Fehlt eines (z. B. "enemy" nach dem Kampf), wird es
 # auch in der Datenbank geleert.
@@ -167,9 +190,8 @@ class Bridge(threading.Thread):
         self.items: dict | None = None
         self.fixed_run = run_id
         self.login = Login(self.cfg["api_key"], account, password) if account and password else None
-        suffix = f"_{slot}" if slot else ""
-        self.live_key, self.log_key, self.starters_key, self.items_key = (
-            n + suffix for n in ("autoTeam", "log", "starters", "items"))
+        self.account = account_key(account)
+        self._use_slot(slot)
 
         self.stop_flag = threading.Event()
         self.pushes = 0
@@ -183,6 +205,12 @@ class Bridge(threading.Thread):
         self._warned = False
         self._created = time.time()
 
+    def _use_slot(self, slot: str | None) -> None:
+        self.slot = slot
+        suffix = f"_{slot}" if slot else ""
+        self.live_key, self.log_key, self.starters_key, self.items_key = (
+            n + suffix for n in ("autoTeam", "log", "starters", "items"))
+
     def _reset_run_state(self) -> None:
         self.sent: dict = {}              # was in der Datenbank steht (je Feld)
         self.pending: dict = {}           # noch nicht übertragene Ereignisse
@@ -190,6 +218,7 @@ class Bridge(threading.Thread):
         self.fainted: set = set()         # PIDs mit 0 KP, die schon protokolliert sind
         self.balls = None                 # PID, siehe _deaths_count
         self.rom_sent = False             # Starter und Fundorte: einmal je Run
+        self.rank: dict | None = None     # zuletzt gemeldeter Stand für die Rangliste
 
     def _read_rom(self) -> None:
         """Starter aus der Logdatei, Fundorte aus der ROM. Fehlt etwas, geht es ohne weiter."""
@@ -200,7 +229,7 @@ class Bridge(threading.Thread):
         self.report("info", f"{len(self.starters)} Starter gelesen." if self.starters
                     else "Keine Randomizer-Logdatei neben der ROM — Starter bleiben leer.")
         try:
-            self.items = bw2_rom.read_items(self.rom)
+            self.items = (hgss_rom if self.cfg.get("rounds") else bw2_rom).read_items(self.rom)
             self.report("info", f"{len(self.items['entries'])} Item-Fundorte aus der ROM gelesen.")
         except Exception as e:             # andere Edition, beschädigte Datei ...
             self.report("info", f"Item-Fundorte nicht lesbar ({explain(e)}) — der Items-Tab zeigt nur den Beutel.")
@@ -221,22 +250,35 @@ class Bridge(threading.Thread):
         return self.cfg["data"] + run_id + rest
 
     # ── Aktiver Run ──
+    def _active_run(self) -> tuple:
+        """(Run, Platz im Team) laut Datenbank; der Run ist None, wenn gerade keiner läuft."""
+        active = self._db(self.cfg["namespace"] + self.cfg.get("active", "_active_run"))
+        if not self.cfg.get("rounds") or not active:
+            return active, self.slot
+        for team, members in (self._db(f"runden/{active}/teams") or {}).items():
+            for slot in self.cfg["slots"]:
+                if members.get(slot) == self.account:
+                    return f"{active}/{team}", slot
+        return None, self.slot
+
     def _follow_run(self) -> None:
         """Dem Run folgen, der auf der Website aktiv ist."""
+        slot = self.slot
         if self.fixed_run:
             new = self.fixed_run
         else:
             if self.run_id and time.time() - self._last_run_check < RUN_CHECK_INTERVAL:
                 return
-            new = self._db(self.cfg["namespace"] + "_active_run")
+            new, slot = self._active_run()
             self._last_run_check = time.time()
         if not isinstance(new, str) or not new:
             if self.run_id or not self._warned:
-                self.report("info", "Kein aktiver Run — auf der Website einen anlegen oder aktivieren.")
+                self.report("info", "Gerade läuft keine Runde, in der du mitspielst." if self.cfg.get("rounds")
+                            else "Kein aktiver Run — auf der Website einen anlegen oder aktivieren.")
                 self._warned = True
             self.run_id = None
             return
-        if new == self.run_id:
+        if new == self.run_id and slot == self.slot:
             return
         # Erst alles in den alten Run bringen, was noch aussteht.
         if self.run_id and self.pending:
@@ -245,10 +287,11 @@ class Bridge(threading.Thread):
             except urllib.error.HTTPError:
                 pass                       # alter Run ist gelöscht
             self.pending = {}
+        self._use_slot(slot)
         last = self._db(self._run_path(new, f"/{self.log_key}/last"))
         revived = self._db(self._run_path(new, "/revived")) or {}
         balls = self._db(self._run_path(new, f"/{self.log_key}/balls"))
-        name = self._db(f"{self.cfg['namespace']}{self.cfg['runs']}{new}/name")
+        name = self._db(f"{self.cfg['namespace']}{self.cfg['runs']}{new.split('/')[0]}/name")
         old_fainted, old_enemy = self.fainted, self._enemy_pid
         self._reset_run_state()
         self.run_id, self.balls = new, balls
@@ -319,6 +362,24 @@ class Bridge(threading.Thread):
                 upd[k] = v
         return upd
 
+    def _push_rank(self, state: dict) -> None:
+        """Stand für die Rangliste, nur wenn er sich geändert hat.
+
+        Gemeldet wird immer der Spielstand von jetzt: Lief beim Start der Runde noch
+        ein alter mit acht Orden, stimmt die Rangliste mit dem neuen wieder.
+        """
+        path = f"rangliste/{self.run_id}/{self.slot}"
+        if self.rank is None:
+            self.rank = {**dict.fromkeys(("orden", "level", "liga"), 0), **(self._db(path) or {})}
+        flags = bytes.fromhex(state.get("flags") or "")
+        champion = len(flags) > CHAMPION_FLAG // 8 and flags[CHAMPION_FLAG // 8] >> CHAMPION_FLAG % 8 & 1
+        mons = state["team"] + (state.get("box") or [])
+        now = {"orden": state.get("badges") or 0, "level": max(m.get("level") or 0 for m in mons),
+               "liga": (self.rank["liga"] or SERVER_TIME) if champion else 0}
+        if any(now[k] != self.rank[k] for k in now):
+            self._db(path, "PATCH", {**now, "at": SERVER_TIME})
+            self.rank = {**now, "liga": 1 if champion else 0}
+
     # ── Ein Durchgang ──
     def step(self) -> None:
         self._follow_run()
@@ -338,11 +399,16 @@ class Bridge(threading.Thread):
             return                         # die Lua schreibt gerade — nächste Runde
         if not isinstance(state, dict):
             return
+        # Falsches Spiel zum Modus: dessen Karten- und Item-Nummern wären hier Unsinn.
+        if (state.get("game") == "SoulSilver") != bool(self.cfg.get("rounds")):
+            raise ValueError(f"In BizHawk läuft {state.get('game') or 'Schwarz 2 / Weiß 2'} — das passt nicht zum Modus.")
 
         changed = {}
         if state.get("team"):
             self._collect(state)
             changed = self._changes(state)
+            if self.cfg.get("rounds"):
+                self._push_rank(state)
         if not changed and not self.pending and time.time() - self._last_push < HEARTBEAT:
             self._mtime = mtime
             return

@@ -46,12 +46,15 @@ def u32(data: bytes, at: int) -> int:
 class Rom:
     """Dateisystem einer NDS-ROM, dazu die Archive (NARC) darin."""
 
+    GAMES, GAME_NAME = ("IRE", "IRD"), "Schwarz 2 / Weiß 2"      # Kennung im Kopf der ROM
+
     def __init__(self, path: Path):
         self.file = open(path, "rb")
-        head = self._read(0, 0x200)
+        head = self.head = self._read(0, 0x200)
         self.code = head[12:16].decode("ascii", "replace")
-        if self.code[:3] not in ("IRE", "IRD"):
-            raise ValueError("keine ROM von Schwarz 2 / Weiß 2")
+        if not self.code.startswith(self.GAMES):
+            self.file.close()
+            raise ValueError(f"keine ROM von {self.GAME_NAME}")
         self.fat = self._read(u32(head, 0x48), u32(head, 0x4C))
         self.names: dict[str, int] = {}
         self._folder(self._read(u32(head, 0x40), u32(head, 0x44)), 0, "")
@@ -73,9 +76,12 @@ class Rom:
                 self.names[name] = number
                 number += 1
 
-    def archive(self, name: str) -> list[bytes]:
+    def data(self, name: str) -> bytes:
         start, end = struct.unpack_from("<II", self.fat, self.names[name] * 8)
-        data = self._read(start, end - start)
+        return self._read(start, end - start)
+
+    def archive(self, name: str) -> list[bytes]:
+        data = self.data(name)
         at, count = 16, u32(data, 24)
         files = [struct.unpack_from("<II", data, 28 + 8 * i) for i in range(count)]
         at += u32(data, at + 4)                  # Dateitabelle
@@ -149,11 +155,16 @@ def read_items(path: Path) -> dict:
     # Lernbare TMs/VMs: 101 Bits ab 0x28, die letzten sechs sind die VMs
     vm = 0b111111 << 95
     all_vm = all(int.from_bytes(species[i][0x28:0x35], "little") & vm == vm for i in range(1, 650))
+    return {"entries": tidy(entries), "all_vm": all_vm}
+
+
+def tidy(entries: list) -> list:
+    """Doppelte weg, feste Reihenfolge."""
     # Was einen Merker hat, zuerst: nur dafür gibt es "schon eingesammelt". An
     # Kartengrenzen steht derselbe Ball in beiden Karten; der Merker verrät es.
     unique = {(flag or (item, zone, kind)): (item, zone, kind, flag)
               for item, zone, kind, flag in sorted(set(entries), reverse=True)}
-    return {"entries": sorted(unique.values(), key=lambda e: (not e[3], e[3], e[1], e[0], e[2])), "all_vm": all_vm}
+    return sorted(unique.values(), key=lambda e: (not e[3], e[3], e[1], e[0], e[2]))
 
 
 def pack(entries: list) -> str:
